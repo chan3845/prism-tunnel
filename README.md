@@ -15,6 +15,10 @@ A modern, multi-protocol VPN client for **Android 16 (API 36)** powered by a Go 
 - **Live DNS Ad & Tracker Blocker:** In-tunnel port-53 DNS sinkhole with bundled blocklist, custom domain rules, blocked counter, and instant toggle without reconnecting.
 - **Android 16 Ready:** Targets API 36, Material 3 Jetpack Compose edge-to-edge UI, `FOREGROUND_SERVICE_SPECIAL_USE`, and 16 KB ELF page-size aligned native libraries (`arm64-v8a` & `x86_64`).
 
+## Release Notes
+
+See [CHANGELOG.md](CHANGELOG.md) for full release notes across all versions (`v1.0.0` → `v1.2.0`).
+
 ## Project Structure
 
 - `go-engine/` — Go Outline SDK + gVisor `tun2socks`, dynamic split-tunnel router, per-UID traffic tracker, and DNS ad blocker compiled to `outlineengine.aar` via `gomobile`.

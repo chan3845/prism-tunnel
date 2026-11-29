@@ -34,13 +34,18 @@ gradle testDebugUnitTest assembleDebug --no-daemon
 
 echo "=== [4/4] Verifying 16 KB ELF page-size alignment in APK ==="
 APK_PATH="${ANDROID_DIR}/app/build/outputs/apk/debug/app-debug.apk"
+APP_VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' "${ANDROID_DIR}/app/build.gradle.kts" | head -n1 || echo "1.0.0")
+OUT_APK="${PROJECT_DIR}/dist/prismtunnel-v${APP_VERSION}-android16.apk"
+mkdir -p "${PROJECT_DIR}/dist"
+cp "${APK_PATH}" "${OUT_APK}"
+cp "${APK_PATH}" "${PROJECT_DIR}/dist/prismtunnel-android16.apk"
 TMP_CHECK="/tmp/apk-align-check"
 rm -rf "${TMP_CHECK}" && mkdir -p "${TMP_CHECK}"
-unzip -q -o "${APK_PATH}" "lib/*" -d "${TMP_CHECK}"
+unzip -q -o "${OUT_APK}" "lib/*" -d "${TMP_CHECK}"
 for so in $(find "${TMP_CHECK}" -name "*.so"); do
   echo "Checking ELF LOAD alignment: ${so}"
   readelf -lW "${so}" | grep "LOAD"
 done
 
-echo "=== Build succeeded! APK: ${APK_PATH} ==="
+echo "=== Build succeeded! APK: ${OUT_APK} ==="
 
