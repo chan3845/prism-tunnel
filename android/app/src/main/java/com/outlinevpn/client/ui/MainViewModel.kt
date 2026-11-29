@@ -15,6 +15,7 @@ import com.outlinevpn.client.data.InstalledAppInfo
 import com.outlinevpn.client.data.OutlineKeyParser
 import com.outlinevpn.client.data.ProtocolType
 import com.outlinevpn.client.data.ServerEntity
+import com.outlinevpn.client.data.ServerSyncScheduler
 import com.outlinevpn.client.data.ServerTrafficSummary
 import com.outlinevpn.client.data.SplitTunnelMode
 import com.outlinevpn.client.data.SubscriptionEntity
@@ -61,6 +62,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val customBlockedDomains: StateFlow<Set<String>> = prefs.customBlockedDomains
     val totalBlockedAds: StateFlow<Long> = prefs.totalBlockedAds
     val selectedServerId: StateFlow<Long> = prefs.selectedServerId
+    val maxLatencyMs: StateFlow<Int> = prefs.maxLatencyMs
+    val autoSyncEnabled: StateFlow<Boolean> = prefs.autoSyncEnabled
+    val autoSyncIntervalMinutes: StateFlow<Int> = prefs.autoSyncIntervalMinutes
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
@@ -150,6 +154,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setMaxLatencyMs(ms: Int) {
+        prefs.setMaxLatencyMs(ms)
+        _uiMessage.value = if (ms > 0) "Max sync latency filter set to ≤${ms} ms" else "Latency filter set to No Limit"
+    }
+
+    fun setAutoSyncConfig(enabled: Boolean, intervalMinutes: Int) {
+        val cleanMin = intervalMinutes.coerceIn(15, 1440)
+        prefs.setAutoSyncEnabled(enabled)
+        prefs.setAutoSyncIntervalMinutes(cleanMin)
+        ServerSyncScheduler.applySchedule(app, enabled, cleanMin)
+        _uiMessage.value = if (enabled) {
+            "Auto-fetch enabled every ${formatIntervalLabel(cleanMin)}"
+        } else {
+            "Auto-fetch disabled"
+        }
+    }
+
+    private fun formatIntervalLabel(minutes: Int): String = when {
+        minutes % 60 == 0 -> "${minutes / 60}h"
+        else -> "${minutes}m"
+    }
+
     // --- Verified Free Subscriptions (Real HTTP 204 Filter) ---
 
     fun syncAndVerifyFreeServers() {
@@ -157,12 +183,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isSyncingFree.value = true
             try {
-                val res = FreeServerRepository.syncAndVerifySubscriptions(db)
+                val cutoff = prefs.maxLatencyMs.value
+                val res = FreeServerRepository.syncAndVerifySubscriptions(db, maxLatencyMs = cutoff)
                 if (prefs.selectedServerId.value <= 0) {
                     db.serverDao().getAllOnce().firstOrNull()?.let { prefs.setSelectedServerId(it.id) }
                 }
+                val cutoffNote = if (cutoff > 0) " (≤${cutoff}ms)" else ""
                 _uiMessage.value =
-                    "Verified ${res.verifiedUsable} usable servers out of ${res.fetchedCandidates} tested (HTTP 204)"
+                    "Verified ${res.verifiedUsable} usable servers$cutoffNote out of ${res.fetchedCandidates} tested"
             } catch (e: Exception) {
                 _uiMessage.value = "Sync failed: ${e.message}"
             } finally {

@@ -262,17 +262,20 @@ object FreeServerRepository {
 
     /**
      * Fetches enabled subscriptions, tests candidates concurrently with REAL HTTP 204
-     * probes in Go (24 workers), and saves ONLY verified usable servers to the database.
+     * probes in Go (24 workers), filters by maxLatencyMs (if > 0), and saves ONLY
+     * verified usable servers to the database.
      */
     suspend fun syncAndVerifySubscriptions(
         db: OutlineDatabase,
         maxCandidatesPerSource: Int = 80,
-        maxUsablePerSource: Int = 25
+        maxUsablePerSource: Int = 25,
+        maxLatencyMs: Int = 0
     ): SubscriptionSyncResult = withContext(Dispatchers.IO) {
         ensureDefaultSubscriptions(db.subscriptionDao())
         val enabledSubs = db.subscriptionDao().getEnabledOnce()
         var totalFetched = 0
         var totalUsable = 0
+        val probeTimeoutMs = if (maxLatencyMs in 300..4500) maxLatencyMs.toLong() else 4500L
 
         for (sub in enabledSubs) {
             val body = fetchUrlText(sub.url) ?: continue
@@ -297,19 +300,20 @@ object FreeServerRepository {
                 )
             }
 
-            val verifiedJson = Outlineengine.verifyOutlineBatchJSON(jsonArr.toString(), 4500L, 24L)
+            val verifiedJson = Outlineengine.verifyOutlineBatchJSON(jsonArr.toString(), probeTimeoutMs, 24L)
             val verifiedArr = runCatching { JSONArray(verifiedJson) }.getOrDefault(JSONArray())
 
             db.serverDao().deleteCommunityBySource(sub.url)
 
             val now = System.currentTimeMillis()
-            val countToKeep = minOf(verifiedArr.length(), maxUsablePerSource)
             var keptForSource = 0
 
-            for (i in 0 until countToKeep) {
+            for (i in 0 until verifiedArr.length()) {
+                if (keptForSource >= maxUsablePerSource) break
                 val item = verifiedArr.getJSONObject(i)
                 val idx = item.getString("id").toIntOrNull() ?: continue
                 val latencyMs = item.getInt("latencyMs")
+                if (maxLatencyMs > 0 && latencyMs > maxLatencyMs) continue
                 val cand = candidates.getOrNull(idx) ?: continue
 
                 val geo = GeoIpService.lookupServer(cand.host)

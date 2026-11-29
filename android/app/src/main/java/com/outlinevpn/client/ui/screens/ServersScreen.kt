@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -107,6 +108,9 @@ fun ServersScreen(
     isPinging: Boolean,
     isSyncingFree: Boolean,
     isAddingWarp: Boolean,
+    maxLatencyMs: Int,
+    autoSyncEnabled: Boolean,
+    autoSyncIntervalMinutes: Int,
     onSelectServer: (Long) -> Unit,
     onConnectRequest: (Long) -> Unit,
     onDisconnect: () -> Unit,
@@ -120,6 +124,8 @@ fun ServersScreen(
     onAddSubscription: (String, String) -> Unit,
     onToggleSubscription: (SubscriptionEntity) -> Unit,
     onDeleteSubscription: (SubscriptionEntity) -> Unit,
+    onSetMaxLatencyMs: (Int) -> Unit,
+    onSetAutoSyncConfig: (Boolean, Int) -> Unit,
     onToggleAdBlock: (Boolean) -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
@@ -130,7 +136,7 @@ fun ServersScreen(
     val filteredServers = remember(servers, selectedFilter) {
         when (selectedFilter) {
             1 -> servers.filter { it.trustTier == TrustTier.PERSONAL || it.trustTier == TrustTier.TRUSTED_FREE }
-            2 -> servers.filter { it.latencyMs in 1..199 }
+            2 -> servers.filter { it.latencyMs in 1..499 }
             3 -> servers.filter { it.trustTier == TrustTier.COMMUNITY }
             else -> servers
         }
@@ -176,7 +182,7 @@ fun ServersScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "v1.1.0",
+                        text = "v1.2.0",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                         fontFamily = FontFamily.Monospace
@@ -235,7 +241,7 @@ fun ServersScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text("Sources (${subscriptions.count { it.enabled }})")
+                                Text("Sources & Auto")
                             }
                         }
                         Row(
@@ -298,8 +304,15 @@ fun ServersScreen(
                                 )
                             }
                         }
+                        val filterDesc = if (maxLatencyMs > 0) "≤${maxLatencyMs}ms" else "No limit"
+                        val autoDesc = if (autoSyncEnabled) {
+                            val label = if (autoSyncIntervalMinutes % 60 == 0) "${autoSyncIntervalMinutes / 60}h" else "${autoSyncIntervalMinutes}m"
+                            "Auto-fetch: every $label"
+                        } else {
+                            "Auto-fetch: Off"
+                        }
                         Text(
-                            text = "Every free server is tested end-to-end (HTTP 204) before appearing — dead nodes are automatically filtered out.",
+                            text = "HTTP 204 Filter: $filterDesc · $autoDesc · Sources: ${subscriptions.count { it.enabled }}",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary
                         )
@@ -346,7 +359,7 @@ fun ServersScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("All", "Trusted / Personal", "Fast <200ms", "Community").forEachIndexed { idx, label ->
+                        listOf("All", "Trusted / Personal", "Fast <500ms", "Community").forEachIndexed { idx, label ->
                             FilterChip(
                                 selected = selectedFilter == idx,
                                 onClick = { selectedFilter = idx },
@@ -437,10 +450,15 @@ fun ServersScreen(
     if (showSubscriptionsDialog) {
         ManageSubscriptionsDialog(
             subscriptions = subscriptions,
+            maxLatencyMs = maxLatencyMs,
+            autoSyncEnabled = autoSyncEnabled,
+            autoSyncIntervalMinutes = autoSyncIntervalMinutes,
             onDismiss = { showSubscriptionsDialog = false },
             onAdd = onAddSubscription,
             onToggle = onToggleSubscription,
-            onDelete = onDeleteSubscription
+            onDelete = onDeleteSubscription,
+            onSetMaxLatencyMs = onSetMaxLatencyMs,
+            onSetAutoSyncConfig = onSetAutoSyncConfig
         )
     }
 }
@@ -830,24 +848,136 @@ private fun ProtocolBadge(isWireGuard: Boolean) {
 @Composable
 private fun ManageSubscriptionsDialog(
     subscriptions: List<SubscriptionEntity>,
+    maxLatencyMs: Int,
+    autoSyncEnabled: Boolean,
+    autoSyncIntervalMinutes: Int,
     onDismiss: () -> Unit,
     onAdd: (String, String) -> Unit,
     onToggle: (SubscriptionEntity) -> Unit,
-    onDelete: (SubscriptionEntity) -> Unit
+    onDelete: (SubscriptionEntity) -> Unit,
+    onSetMaxLatencyMs: (Int) -> Unit,
+    onSetAutoSyncConfig: (Boolean, Int) -> Unit
 ) {
     var nameInput by remember { mutableStateOf("") }
     var urlInput by remember { mutableStateOf("") }
+    var customMinInput by remember(autoSyncIntervalMinutes) {
+        mutableStateOf(autoSyncIntervalMinutes.toString())
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Slate900,
-        title = { Text("Free Server Subscriptions", fontWeight = FontWeight.Bold) },
+        title = { Text("Sources, Filter & Auto-Fetch", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // 1. Max HTTP 204 Latency Cutoff Filter
                 Text(
-                    text = "Add any raw or Base64 ss:// subscription URL. Community relays are operated by public volunteers—best for bypassing blocks, not sensitive privacy.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
+                    text = "Max HTTP 204 Latency Filter (Sync)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        500 to "≤500ms",
+                        1000 to "≤1s",
+                        1500 to "≤1.5s",
+                        2500 to "≤2.5s",
+                        0 to "No limit"
+                    ).forEach { (ms, label) ->
+                        FilterChip(
+                            selected = maxLatencyMs == ms,
+                            onClick = { onSetMaxLatencyMs(ms) },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                // 2. Background Auto-Fetch with Custom Interval
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Slate800)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-Fetch Free Servers",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Runs in background via WorkManager",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = autoSyncEnabled,
+                        onCheckedChange = { enabled ->
+                            val mins = customMinInput.toIntOrNull()?.coerceIn(15, 1440) ?: autoSyncIntervalMinutes
+                            onSetAutoSyncConfig(enabled, mins)
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(15 to "15m", 30 to "30m", 60 to "1h", 180 to "3h", 360 to "6h", 720 to "12h", 1440 to "24h")
+                        .forEach { (mins, label) ->
+                            FilterChip(
+                                selected = autoSyncIntervalMinutes == mins,
+                                onClick = {
+                                    customMinInput = mins.toString()
+                                    onSetAutoSyncConfig(autoSyncEnabled, mins)
+                                },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customMinInput,
+                        onValueChange = { customMinInput = it.filter(Char::isDigit) },
+                        label = { Text("Custom minutes (≥15)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            val mins = customMinInput.toIntOrNull()?.coerceIn(15, 1440) ?: 60
+                            customMinInput = mins.toString()
+                            onSetAutoSyncConfig(true, mins)
+                        }
+                    ) {
+                        Text("Apply")
+                    }
+                }
+
+                // 3. Subscription Sources
+                Text(
+                    text = "Subscription Sources",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
                 )
 
                 subscriptions.forEach { sub ->

@@ -126,6 +126,9 @@ private fun OutlineVpnApp(
     val isPinging by viewModel.isPinging.collectAsState()
     val isSyncingFree by viewModel.isSyncingFree.collectAsState()
     val isAddingWarp by viewModel.isAddingWarp.collectAsState()
+    val maxLatencyMs by viewModel.maxLatencyMs.collectAsState()
+    val autoSyncEnabled by viewModel.autoSyncEnabled.collectAsState()
+    val autoSyncIntervalMinutes by viewModel.autoSyncIntervalMinutes.collectAsState()
     val uiMessage by viewModel.uiMessage.collectAsState()
 
     val serverTrafficMap = remember(serverTraffic) { serverTraffic.associateBy { it.serverId } }
@@ -168,6 +171,9 @@ private fun OutlineVpnApp(
                     isPinging = isPinging,
                     isSyncingFree = isSyncingFree,
                     isAddingWarp = isAddingWarp,
+                    maxLatencyMs = maxLatencyMs,
+                    autoSyncEnabled = autoSyncEnabled,
+                    autoSyncIntervalMinutes = autoSyncIntervalMinutes,
                     onSelectServer = viewModel::selectServer,
                     onConnectRequest = onRequestVpnConnect,
                     onDisconnect = viewModel::disconnect,
@@ -181,6 +187,8 @@ private fun OutlineVpnApp(
                     onAddSubscription = viewModel::addSubscription,
                     onToggleSubscription = viewModel::toggleSubscription,
                     onDeleteSubscription = viewModel::deleteSubscription,
+                    onSetMaxLatencyMs = viewModel::setMaxLatencyMs,
+                    onSetAutoSyncConfig = viewModel::setAutoSyncConfig,
                     onToggleAdBlock = viewModel::setAdBlockEnabled
                 )
 

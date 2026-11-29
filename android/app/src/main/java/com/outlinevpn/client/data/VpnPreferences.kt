@@ -34,6 +34,17 @@ class VpnPreferences(context: Context) {
     private val _selectedServerId = MutableStateFlow(prefs.getLong(KEY_SELECTED_SERVER_ID, -1L))
     val selectedServerId: StateFlow<Long> = _selectedServerId.asStateFlow()
 
+    // Max HTTP 204 latency cutoff in ms (0 = no limit up to 4500ms probe timeout)
+    private val _maxLatencyMs = MutableStateFlow(prefs.getInt(KEY_MAX_LATENCY_MS, 1500))
+    val maxLatencyMs: StateFlow<Int> = _maxLatencyMs.asStateFlow()
+
+    private val _autoSyncEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, false))
+    val autoSyncEnabled: StateFlow<Boolean> = _autoSyncEnabled.asStateFlow()
+
+    // Custom auto-fetch interval in minutes (minimum 15 for Android WorkManager)
+    private val _autoSyncIntervalMinutes = MutableStateFlow(prefs.getInt(KEY_AUTO_SYNC_INTERVAL_MIN, 60))
+    val autoSyncIntervalMinutes: StateFlow<Int> = _autoSyncIntervalMinutes.asStateFlow()
+
     fun setSplitMode(mode: SplitTunnelMode) {
         prefs.edit().putInt(KEY_SPLIT_MODE, mode.code).apply()
         _splitMode.value = mode
@@ -80,6 +91,23 @@ class VpnPreferences(context: Context) {
         _selectedServerId.value = id
     }
 
+    fun setMaxLatencyMs(ms: Int) {
+        val clean = ms.coerceIn(0, 4500)
+        prefs.edit().putInt(KEY_MAX_LATENCY_MS, clean).apply()
+        _maxLatencyMs.value = clean
+    }
+
+    fun setAutoSyncEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_SYNC_ENABLED, enabled).apply()
+        _autoSyncEnabled.value = enabled
+    }
+
+    fun setAutoSyncIntervalMinutes(minutes: Int) {
+        val clean = minutes.coerceIn(15, 1440)
+        prefs.edit().putInt(KEY_AUTO_SYNC_INTERVAL_MIN, clean).apply()
+        _autoSyncIntervalMinutes.value = clean
+    }
+
     companion object {
         private const val KEY_SPLIT_MODE = "split_mode"
         private const val KEY_SPLIT_PACKAGES = "split_packages"
@@ -87,6 +115,9 @@ class VpnPreferences(context: Context) {
         private const val KEY_CUSTOM_ADBLOCK_DOMAINS = "custom_adblock_domains"
         private const val KEY_TOTAL_BLOCKED_ADS = "total_blocked_ads"
         private const val KEY_SELECTED_SERVER_ID = "selected_server_id"
+        private const val KEY_MAX_LATENCY_MS = "max_latency_ms"
+        private const val KEY_AUTO_SYNC_ENABLED = "auto_sync_enabled"
+        private const val KEY_AUTO_SYNC_INTERVAL_MIN = "auto_sync_interval_min"
     }
 }
 
