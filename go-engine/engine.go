@@ -243,6 +243,14 @@ func (t *Tunnel) GetStatsJSON() string {
 	return t.tracker.SnapshotJSON(t.adBlocker.BlockedCount())
 }
 
+// RegisterWarpAccountJSON registers a free Cloudflare WARP profile THROUGH this
+// active VPN tunnel (bypassing ISP blocks on api.cloudflareclient.com).
+func (t *Tunnel) RegisterWarpAccountJSON() (string, error) {
+	return registerWarpWithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return t.vpnTCP.DialStream(ctx, addr)
+	})
+}
+
 // Stop shuts down the tunnel cleanly.
 func (t *Tunnel) Stop() {
 	t.closeOnce.Do(func() {

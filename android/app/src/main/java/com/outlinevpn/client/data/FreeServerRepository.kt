@@ -1,5 +1,6 @@
 package com.outlinevpn.client.data
 
+import com.outlinevpn.client.vpn.VpnStateHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -31,32 +32,66 @@ object FreeServerRepository {
         "chacha20-poly1305"
     )
 
+    private val legacyDeadUrls = setOf(
+        "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Splitted-By-Protocol/ss.txt",
+        "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/ss.txt"
+    )
+
     val defaultSubscriptions = listOf(
         SubscriptionEntity(
             name = "Barry-Far Shadowsocks (GitHub)",
-            url = "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Splitted-By-Protocol/ss.txt",
+            url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/Splitted-By-Protocol/ss.txt",
             enabled = true
         ),
         SubscriptionEntity(
-            name = "Epodonios Shadowsocks (GitHub)",
-            url = "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/ss.txt",
+            name = "V2RayAggregator Shadowsocks (GitHub)",
+            url = "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/splitted/ss.txt",
+            enabled = true
+        ),
+        SubscriptionEntity(
+            name = "SoliSpirit Shadowsocks (GitHub)",
+            url = "https://raw.githubusercontent.com/SoliSpirit/v2ray-configs/main/Protocols/ss.txt",
             enabled = true
         )
     )
 
     suspend fun ensureDefaultSubscriptions(dao: SubscriptionDao) {
-        if (dao.getAllOnce().isEmpty()) {
+        val existing = dao.getAllOnce()
+        // Automatically migrate legacy 404 URLs from earlier builds
+        val hasOnlyLegacy = existing.isNotEmpty() && existing.all { it.url in legacyDeadUrls }
+        if (hasOnlyLegacy) {
+            existing.forEach { dao.delete(it) }
+            defaultSubscriptions.forEach { dao.insert(it) }
+            return
+        }
+        if (existing.isEmpty()) {
             defaultSubscriptions.forEach { dao.insert(it) }
         }
     }
 
     /**
-     * Registers a fresh, free, legitimate Cloudflare WARP WireGuard profile
-     * and verifies real end-to-end HTTP 204 internet connectivity through it.
+     * Registers a fresh, free, legitimate Cloudflare WARP WireGuard profile.
+     * If VPN is currently connected, routes registration THROUGH the active VPN tunnel
+     * so ISP blocks on api.cloudflareclient.com are bypassed automatically.
      */
     suspend fun registerAndVerifyWarp(): Result<ServerEntity> = withContext(Dispatchers.IO) {
         runCatching {
-            val rawJson = Outlineengine.registerWarpAccountJSON()
+            val rawJson = try {
+                VpnStateHolder.registerWarpViaActiveTunnel()
+                    ?: Outlineengine.registerWarpAccountJSON()
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("connection reset", ignoreCase = true) ||
+                    msg.contains("timeout", ignoreCase = true) ||
+                    msg.contains("EOF", ignoreCase = true)
+                ) {
+                    throw IllegalStateException(
+                        "Cloudflare WARP API is blocked by your ISP. Connect to any Outline/Free server first, then tap '+ WARP Free' again to register through the tunnel."
+                    )
+                }
+                throw e
+            }
+
             val obj = JSONObject(rawJson)
             val privateKey = obj.getString("privateKey")
             val peerPublicKey = obj.getString("peerPublicKey")
@@ -135,7 +170,7 @@ object FreeServerRepository {
      * Parses a raw subscription body (plain ss:// lines or Base64-encoded list)
      * into deduplicated Outline-compatible ParsedOutlineKey candidates.
      */
-    fun parseSubscriptionPayload(rawBody: String, maxCandidates: Int = 50): List<ParsedOutlineKey> {
+    fun parseSubscriptionPayload(rawBody: String, maxCandidates: Int = 60): List<ParsedOutlineKey> {
         val trimmed = rawBody.trim()
         if (trimmed.isEmpty()) return emptyList()
 
@@ -149,7 +184,7 @@ object FreeServerRepository {
         }
 
         val seen = HashSet<String>()
-        val result = ArrayList<ParsedOutlineKey>()
+        val allValid = ArrayList<ParsedOutlineKey>()
 
         for (line in text.lineSequence()) {
             val l = line.trim()
@@ -158,11 +193,12 @@ object FreeServerRepository {
             if (parsed.cipher.lowercase() !in outlineAeadCiphers) continue
             val dedupKey = "${parsed.host}:${parsed.port}:${parsed.cipher}:${parsed.password}"
             if (seen.add(dedupKey)) {
-                result.add(parsed)
-                if (result.size >= maxCandidates) break
+                allValid.add(parsed)
             }
         }
-        return result
+        if (allValid.size <= maxCandidates) return allValid
+        // Sample across the feed so we don't only test the oldest top lines
+        return allValid.shuffled().take(maxCandidates)
     }
 
     /**
@@ -171,7 +207,7 @@ object FreeServerRepository {
      */
     suspend fun syncAndVerifySubscriptions(
         db: OutlineDatabase,
-        maxCandidatesPerSource: Int = 45,
+        maxCandidatesPerSource: Int = 55,
         maxUsablePerSource: Int = 15
     ): SubscriptionSyncResult = withContext(Dispatchers.IO) {
         ensureDefaultSubscriptions(db.subscriptionDao())
@@ -203,7 +239,7 @@ object FreeServerRepository {
                 )
             }
 
-            val verifiedJson = Outlineengine.verifyOutlineBatchJSON(jsonArr.toString(), 4500L, 16L)
+            val verifiedJson = Outlineengine.verifyOutlineBatchJSON(jsonArr.toString(), 4500L, 20L)
             val verifiedArr = runCatching { JSONArray(verifiedJson) }.getOrDefault(JSONArray())
 
             // Replace previous community servers from this source with ONLY verified usable ones
@@ -272,4 +308,3 @@ object FreeServerRepository {
         }
     }.getOrNull()
 }
-

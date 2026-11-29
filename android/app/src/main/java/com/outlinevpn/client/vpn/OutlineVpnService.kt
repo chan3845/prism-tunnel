@@ -209,6 +209,14 @@ class OutlineVpnService : VpnService(), PlatformBridge {
         }
     }
 
+    /**
+     * Registers Cloudflare WARP through the active encrypted VPN tunnel
+     * (useful when the local ISP resets direct connections to api.cloudflareclient.com).
+     */
+    fun registerWarpViaActiveTunnel(): String? {
+        return tunnel?.registerWarpAccountJSON()
+    }
+
     private fun startStatsLoop(serverId: Long) {
         statsJob?.cancel()
         statsJob = serviceScope.launch {

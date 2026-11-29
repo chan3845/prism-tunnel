@@ -46,5 +46,9 @@ object VpnStateHolder {
     fun applyAdBlockerLive(enabled: Boolean, rawDomains: String? = null) {
         activeService?.updateAdBlockerLive(enabled, rawDomains)
     }
+
+    fun registerWarpViaActiveTunnel(): String? {
+        return activeService?.registerWarpViaActiveTunnel()
+    }
 }
 

@@ -200,8 +200,14 @@ type WarpAccountDTO struct {
 }
 
 // RegisterWarpAccountJSON generates a Curve25519 keypair and registers a free
-// Cloudflare WARP WireGuard configuration via Cloudflare's public client API.
+// Cloudflare WARP WireGuard configuration directly over the internet.
 func RegisterWarpAccountJSON() (string, error) {
+	return registerWarpWithDialer(nil)
+}
+
+func registerWarpWithDialer(
+	dialCtx func(ctx context.Context, network, addr string) (net.Conn, error),
+) (string, error) {
 	privKey, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return "", fmt.Errorf("generate x25519 key: %w", err)
@@ -210,40 +216,72 @@ func RegisterWarpAccountJSON() (string, error) {
 	pubB64 := base64.StdEncoding.EncodeToString(privKey.PublicKey().Bytes())
 
 	payload := map[string]any{
-		"key":       pubB64,
+		"key":        pubB64,
 		"install_id": "",
-		"fcm_token": "",
-		"tos":       time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-		"model":     "Android",
-		"type":      "Android",
-		"locale":    "en_US",
+		"fcm_token":  "",
+		"tos":        time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		"model":      "Android",
+		"type":       "Android",
+		"locale":     "en_US",
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
 	}
 
-	req, err := http.NewRequest("POST", "https://api.cloudflareclient.com/v0a2158/reg", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return "", err
+	httpTransport := &http.Transport{
+		DisableKeepAlives: true,
 	}
-	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
-	req.Header.Set("User-Agent", "okhttp/3.12.1")
-	req.Header.Set("CF-Client-Version", "a-6.11-2223")
+	if dialCtx != nil {
+		httpTransport.DialContext = dialCtx
+	}
+	defer httpTransport.CloseIdleConnections()
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("cloudflare warp register request failed: %w", err)
+	client := &http.Client{
+		Transport: httpTransport,
+		Timeout:   15 * time.Second,
 	}
-	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
+	endpoints := []struct {
+		url     string
+		version string
+	}{
+		{"https://api.cloudflareclient.com/v0a4005/reg", "a-6.30-4005"},
+		{"https://api.cloudflareclient.com/v0a2483/reg", "a-6.15-2483"},
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("cloudflare warp register HTTP %d: %s", resp.StatusCode, string(respBytes))
+
+	var respBytes []byte
+	var lastErr error
+	for _, ep := range endpoints {
+		req, reqErr := http.NewRequest("POST", ep.url, bytes.NewReader(bodyBytes))
+		if reqErr != nil {
+			lastErr = reqErr
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json; charset=UTF-8")
+		req.Header.Set("User-Agent", "okhttp/4.12.0")
+		req.Header.Set("CF-Client-Version", ep.version)
+
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			lastErr = fmt.Errorf("cloudflare warp register failed: %w", doErr)
+			continue
+		}
+		b, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			respBytes = b
+			lastErr = nil
+			break
+		}
+		lastErr = fmt.Errorf("cloudflare warp register HTTP %d: %s", resp.StatusCode, string(b))
+	}
+	if lastErr != nil {
+		return "", lastErr
 	}
 
 	var parsed struct {
