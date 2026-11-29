@@ -19,6 +19,7 @@ import com.outlinevpn.client.data.ServerTrafficSummary
 import com.outlinevpn.client.data.SplitTunnelMode
 import com.outlinevpn.client.data.SubscriptionEntity
 import com.outlinevpn.client.data.TrustTier
+import com.outlinevpn.client.data.WireGuardConfigParser
 import com.outlinevpn.client.data.todayDateKey
 import com.outlinevpn.client.vpn.OutlineVpnService
 import com.outlinevpn.client.vpn.VpnRuntimeState
@@ -98,22 +99,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isAddingWarp.value = true
             try {
-                val result = FreeServerRepository.registerAndVerifyWarp()
-                result.onSuccess { warpServer ->
-                    val id = db.serverDao().insert(warpServer)
-                    if (prefs.selectedServerId.value <= 0) {
-                        prefs.setSelectedServerId(id)
+                val result = FreeServerRepository.registerAndVerifyWarpPool()
+                result.onSuccess { warpServers ->
+                    var firstId = -1L
+                    warpServers.forEach { s ->
+                        val id = db.serverDao().insert(s)
+                        if (firstId <= 0) firstId = id
                     }
-                    _uiMessage.value = if (warpServer.verified) {
-                        "Cloudflare WARP added & verified (${warpServer.latencyMs} ms)"
+                    if (prefs.selectedServerId.value <= 0 && firstId > 0) {
+                        prefs.setSelectedServerId(firstId)
+                    }
+                    val verifiedCount = warpServers.count { it.verified }
+                    _uiMessage.value = if (verifiedCount > 0) {
+                        "Added $verifiedCount verified Cloudflare WARP endpoint(s) (fastest ${warpServers.first().latencyMs} ms)"
                     } else {
-                        "Cloudflare WARP registered (verification timed out; retry on Wi-Fi/mobile)"
+                        "Cloudflare WARP registered (UDP verification timed out; retry on Wi-Fi/mobile)"
                     }
                 }.onFailure { err ->
-                    _uiMessage.value = "WARP registration failed: ${err.message}"
+                    _uiMessage.value = err.message ?: "WARP registration failed"
                 }
             } finally {
                 _isAddingWarp.value = false
+            }
+        }
+    }
+
+    fun addWireGuardConf(rawConf: String, customName: String = "", onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            WireGuardConfigParser.parse(rawConf, customName).onSuccess { wg ->
+                val server = ServerEntity(
+                    name = wg.name,
+                    protocol = ProtocolType.WIREGUARD,
+                    trustTier = TrustTier.PERSONAL,
+                    host = wg.host,
+                    port = wg.port,
+                    wgPrivateKey = wg.privateKey,
+                    wgPeerPublicKey = wg.peerPublicKey,
+                    wgClientIpv4 = wg.clientIpv4,
+                    wgClientIpv6 = wg.clientIpv6
+                )
+                val id = db.serverDao().insert(server)
+                if (prefs.selectedServerId.value <= 0) {
+                    prefs.setSelectedServerId(id)
+                }
+                onDone()
+                enrichAndVerifyServer(server.copy(id = id))
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "Invalid WireGuard .conf"
             }
         }
     }

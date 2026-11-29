@@ -32,6 +32,18 @@ object FreeServerRepository {
         "chacha20-poly1305"
     )
 
+    // Cloudflare WARP Anycast IPv4 endpoints & alternate UDP ports for high availability
+    private val warpCandidateEndpoints = listOf(
+        "engage.cloudflareclient.com:2408",
+        "162.159.192.1:2408",
+        "162.159.193.1:500",
+        "162.159.195.1:4500",
+        "188.114.96.1:2408",
+        "188.114.97.1:1701",
+        "188.114.98.1:854",
+        "188.114.99.1:2408"
+    )
+
     private val legacyDeadUrls = setOf(
         "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Splitted-By-Protocol/ss.txt",
         "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/ss.txt"
@@ -52,12 +64,16 @@ object FreeServerRepository {
             name = "SoliSpirit Shadowsocks (GitHub)",
             url = "https://raw.githubusercontent.com/SoliSpirit/v2ray-configs/main/Protocols/ss.txt",
             enabled = true
+        ),
+        SubscriptionEntity(
+            name = "MatinGhanbari Filtered SS (GitHub)",
+            url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/ss.txt",
+            enabled = true
         )
     )
 
     suspend fun ensureDefaultSubscriptions(dao: SubscriptionDao) {
         val existing = dao.getAllOnce()
-        // Automatically migrate legacy 404 URLs from earlier builds
         val hasOnlyLegacy = existing.isNotEmpty() && existing.all { it.url in legacyDeadUrls }
         if (hasOnlyLegacy) {
             existing.forEach { dao.delete(it) }
@@ -66,15 +82,19 @@ object FreeServerRepository {
         }
         if (existing.isEmpty()) {
             defaultSubscriptions.forEach { dao.insert(it) }
+            return
         }
+        // Add any newly introduced default feeds without duplicating existing URLs
+        val existingUrls = existing.map { it.url }.toSet()
+        defaultSubscriptions.filter { it.url !in existingUrls }.forEach { dao.insert(it) }
     }
 
     /**
-     * Registers a fresh, free, legitimate Cloudflare WARP WireGuard profile.
-     * If VPN is currently connected, routes registration THROUGH the active VPN tunnel
-     * so ISP blocks on api.cloudflareclient.com are bypassed automatically.
+     * Registers a free, legitimate Cloudflare WARP WireGuard profile and tests
+     * multiple Anycast endpoints + alternate UDP ports concurrently (HTTP 204),
+     * returning up to 4 fastest verified WARP endpoints for high availability.
      */
-    suspend fun registerAndVerifyWarp(): Result<ServerEntity> = withContext(Dispatchers.IO) {
+    suspend fun registerAndVerifyWarpPool(): Result<List<ServerEntity>> = withContext(Dispatchers.IO) {
         runCatching {
             val rawJson = try {
                 VpnStateHolder.registerWarpViaActiveTunnel()
@@ -95,44 +115,84 @@ object FreeServerRepository {
             val obj = JSONObject(rawJson)
             val privateKey = obj.getString("privateKey")
             val peerPublicKey = obj.getString("peerPublicKey")
-            val endpointHost = obj.optString("endpointHost", "engage.cloudflareclient.com")
-            val endpointPort = obj.optInt("endpointPort", 2408)
+            val defaultHost = obj.optString("endpointHost", "engage.cloudflareclient.com")
+            val defaultPort = obj.optInt("endpointPort", 2408)
             val clientIPv4 = obj.optString("clientIPv4", "172.16.0.2")
             val clientIPv6 = obj.optString("clientIPv6", "")
-            val endpoint = "$endpointHost:$endpointPort"
 
-            val latency = Outlineengine.verifyWireGuardServer(
+            val candidates = (listOf("$defaultHost:$defaultPort") + warpCandidateEndpoints).distinct()
+            val verifiedJson = Outlineengine.verifyWireGuardEndpointsJSON(
                 privateKey,
                 peerPublicKey,
-                endpoint,
                 clientIPv4,
                 clientIPv6,
-                1280L,
-                7000L
-            ).toInt()
-
-            val geo = GeoIpService.lookupServer(endpointHost)
-
-            ServerEntity(
-                name = "Cloudflare WARP (Free)",
-                protocol = ProtocolType.WIREGUARD,
-                trustTier = TrustTier.TRUSTED_FREE,
-                host = endpointHost,
-                resolvedIp = geo?.resolvedIp ?: endpointHost,
-                port = endpointPort,
-                wgPrivateKey = privateKey,
-                wgPeerPublicKey = peerPublicKey,
-                wgClientIpv4 = clientIPv4,
-                wgClientIpv6 = clientIPv6,
-                countryName = geo?.countryName ?: "Cloudflare Anycast",
-                countryCode = geo?.countryCode ?: "",
-                city = geo?.city ?: "",
-                isp = geo?.isp?.takeIf { it != "Unknown ISP" } ?: "Cloudflare, Inc.",
-                asn = geo?.asn?.ifBlank { "AS13335" } ?: "AS13335",
-                latencyMs = latency,
-                verified = latency > 0,
-                lastVerifiedAt = System.currentTimeMillis()
+                candidates.joinToString(","),
+                5500L
             )
+            val verifiedArr = runCatching { JSONArray(verifiedJson) }.getOrDefault(JSONArray())
+            val now = System.currentTimeMillis()
+            val results = ArrayList<ServerEntity>()
+
+            if (verifiedArr.length() > 0) {
+                val limit = minOf(verifiedArr.length(), 4)
+                for (i in 0 until limit) {
+                    val item = verifiedArr.getJSONObject(i)
+                    val ep = item.getString("endpoint")
+                    val latency = item.getInt("latencyMs")
+                    val host = ep.substringBeforeLast(":")
+                    val port = ep.substringAfterLast(":").toIntOrNull() ?: 2408
+                    val geo = GeoIpService.lookupServer(host)
+
+                    results.add(
+                        ServerEntity(
+                            name = "Cloudflare WARP #${i + 1} (:$port)",
+                            protocol = ProtocolType.WIREGUARD,
+                            trustTier = TrustTier.TRUSTED_FREE,
+                            host = host,
+                            resolvedIp = geo?.resolvedIp ?: host,
+                            port = port,
+                            wgPrivateKey = privateKey,
+                            wgPeerPublicKey = peerPublicKey,
+                            wgClientIpv4 = clientIPv4,
+                            wgClientIpv6 = clientIPv6,
+                            countryName = geo?.countryName ?: "Cloudflare Anycast",
+                            countryCode = geo?.countryCode ?: "",
+                            city = geo?.city ?: "",
+                            isp = geo?.isp?.takeIf { it != "Unknown ISP" } ?: "Cloudflare, Inc.",
+                            asn = geo?.asn?.ifBlank { "AS13335" } ?: "AS13335",
+                            latencyMs = latency,
+                            verified = true,
+                            lastVerifiedAt = now
+                        )
+                    )
+                }
+            } else {
+                // Fallback if UDP endpoints are temporarily blocked on current network
+                val geo = GeoIpService.lookupServer(defaultHost)
+                results.add(
+                    ServerEntity(
+                        name = "Cloudflare WARP (Free)",
+                        protocol = ProtocolType.WIREGUARD,
+                        trustTier = TrustTier.TRUSTED_FREE,
+                        host = defaultHost,
+                        resolvedIp = geo?.resolvedIp ?: defaultHost,
+                        port = defaultPort,
+                        wgPrivateKey = privateKey,
+                        wgPeerPublicKey = peerPublicKey,
+                        wgClientIpv4 = clientIPv4,
+                        wgClientIpv6 = clientIPv6,
+                        countryName = geo?.countryName ?: "Cloudflare Anycast",
+                        countryCode = geo?.countryCode ?: "",
+                        city = geo?.city ?: "",
+                        isp = geo?.isp?.takeIf { it != "Unknown ISP" } ?: "Cloudflare, Inc.",
+                        asn = geo?.asn?.ifBlank { "AS13335" } ?: "AS13335",
+                        latencyMs = -1,
+                        verified = false,
+                        lastVerifiedAt = now
+                    )
+                )
+            }
+            results
         }
     }
 
@@ -170,7 +230,7 @@ object FreeServerRepository {
      * Parses a raw subscription body (plain ss:// lines or Base64-encoded list)
      * into deduplicated Outline-compatible ParsedOutlineKey candidates.
      */
-    fun parseSubscriptionPayload(rawBody: String, maxCandidates: Int = 60): List<ParsedOutlineKey> {
+    fun parseSubscriptionPayload(rawBody: String, maxCandidates: Int = 80): List<ParsedOutlineKey> {
         val trimmed = rawBody.trim()
         if (trimmed.isEmpty()) return emptyList()
 
@@ -197,18 +257,17 @@ object FreeServerRepository {
             }
         }
         if (allValid.size <= maxCandidates) return allValid
-        // Sample across the feed so we don't only test the oldest top lines
         return allValid.shuffled().take(maxCandidates)
     }
 
     /**
      * Fetches enabled subscriptions, tests candidates concurrently with REAL HTTP 204
-     * probes in Go, and saves ONLY verified usable servers to the database.
+     * probes in Go (24 workers), and saves ONLY verified usable servers to the database.
      */
     suspend fun syncAndVerifySubscriptions(
         db: OutlineDatabase,
-        maxCandidatesPerSource: Int = 55,
-        maxUsablePerSource: Int = 15
+        maxCandidatesPerSource: Int = 80,
+        maxUsablePerSource: Int = 25
     ): SubscriptionSyncResult = withContext(Dispatchers.IO) {
         ensureDefaultSubscriptions(db.subscriptionDao())
         val enabledSubs = db.subscriptionDao().getEnabledOnce()
@@ -224,7 +283,6 @@ object FreeServerRepository {
                 continue
             }
 
-            // Build JSON batch for concurrent Go HTTP 204 verification
             val jsonArr = JSONArray()
             candidates.forEachIndexed { idx, c ->
                 jsonArr.put(
@@ -239,10 +297,9 @@ object FreeServerRepository {
                 )
             }
 
-            val verifiedJson = Outlineengine.verifyOutlineBatchJSON(jsonArr.toString(), 4500L, 20L)
+            val verifiedJson = Outlineengine.verifyOutlineBatchJSON(jsonArr.toString(), 4500L, 24L)
             val verifiedArr = runCatching { JSONArray(verifiedJson) }.getOrDefault(JSONArray())
 
-            // Replace previous community servers from this source with ONLY verified usable ones
             db.serverDao().deleteCommunityBySource(sub.url)
 
             val now = System.currentTimeMillis()
@@ -299,7 +356,7 @@ object FreeServerRepository {
     private fun fetchUrlText(url: String): String? = runCatching {
         val req = Request.Builder()
             .url(url.trim())
-            .header("User-Agent", "PrismTunnel/1.0")
+            .header("User-Agent", "PrismTunnel/1.1")
             .get()
             .build()
         httpClient.newCall(req).execute().use { resp ->

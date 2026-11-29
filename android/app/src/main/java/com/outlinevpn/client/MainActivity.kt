@@ -173,6 +173,7 @@ private fun OutlineVpnApp(
                     onDisconnect = viewModel::disconnect,
                     onAddFromKey = viewModel::addServerFromKey,
                     onAddManual = viewModel::addManualServer,
+                    onAddWireGuardConf = viewModel::addWireGuardConf,
                     onDeleteServer = viewModel::deleteServer,
                     onVerifyAndPrune = viewModel::verifyAllAndPruneDead,
                     onAddCloudflareWarp = viewModel::addCloudflareWarp,

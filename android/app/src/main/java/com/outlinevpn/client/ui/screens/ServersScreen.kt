@@ -1,8 +1,11 @@
 package com.outlinevpn.client.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RssFeed
@@ -44,6 +49,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,6 +112,7 @@ fun ServersScreen(
     onDisconnect: () -> Unit,
     onAddFromKey: (String, String, () -> Unit) -> Unit,
     onAddManual: (String, String, Int, String, String, String, Long?, () -> Unit) -> Unit,
+    onAddWireGuardConf: (String, String, () -> Unit) -> Unit,
     onDeleteServer: (ServerEntity) -> Unit,
     onVerifyAndPrune: () -> Unit,
     onAddCloudflareWarp: () -> Unit,
@@ -117,6 +125,16 @@ fun ServersScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showSubscriptionsDialog by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<ServerEntity?>(null) }
+    var selectedFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Trusted, 2=Fast<200ms, 3=Community
+
+    val filteredServers = remember(servers, selectedFilter) {
+        when (selectedFilter) {
+            1 -> servers.filter { it.trustTier == TrustTier.PERSONAL || it.trustTier == TrustTier.TRUSTED_FREE }
+            2 -> servers.filter { it.latencyMs in 1..199 }
+            3 -> servers.filter { it.trustTier == TrustTier.COMMUNITY }
+            else -> servers
+        }
+    }
 
     val activeOrSelectedServer = remember(servers, selectedServerId, runtimeState.activeServerId) {
         servers.firstOrNull { it.id == runtimeState.activeServerId }
@@ -146,6 +164,26 @@ fun ServersScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "PrismTunnel",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "v1.1.0",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+
             item {
                 ConnectionHeroCard(
                     server = activeOrSelectedServer,
@@ -270,39 +308,56 @@ fun ServersScreen(
             }
 
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Usable Servers (${servers.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TextButton(
-                        onClick = onVerifyAndPrune,
-                        enabled = !isPinging && servers.isNotEmpty()
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isPinging) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = "Verify All",
-                                modifier = Modifier.size(18.dp)
+                        Text(
+                            text = "Usable Servers (${filteredServers.size}/${servers.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(
+                            onClick = onVerifyAndPrune,
+                            enabled = !isPinging && servers.isNotEmpty()
+                        ) {
+                            if (isPinging) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "Verify All",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isPinging) "Verifying…" else "Verify & Prune")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("All", "Trusted / Personal", "Fast <200ms", "Community").forEachIndexed { idx, label ->
+                            FilterChip(
+                                selected = selectedFilter == idx,
+                                onClick = { selectedFilter = idx },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isPinging) "Verifying…" else "Verify & Prune")
                     }
                 }
             }
 
-            if (servers.isEmpty()) {
+            if (filteredServers.isEmpty()) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Slate900),
@@ -323,13 +378,13 @@ fun ServersScreen(
                             )
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "No servers added yet",
+                                if (servers.isEmpty()) "No servers added yet" else "No servers match this filter",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "Tap '+ WARP Free' for Cloudflare WireGuard, 'Sync Free' for HTTP 204-verified public nodes, or 'Add Server' for your own Outline key.",
+                                "Tap '+ WARP Free' for Cloudflare WireGuard, 'Sync Free' for HTTP 204-verified public nodes, or 'Add Server' for Outline / WireGuard .conf (Proton VPN, Mullvad, etc.).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -337,7 +392,7 @@ fun ServersScreen(
                     }
                 }
             } else {
-                items(servers, key = { it.id }) { server ->
+                items(filteredServers, key = { it.id }) { server ->
                     val isSelected = server.id == activeOrSelectedServer?.id
                     val isConnected = runtimeState.state == ConnectionState.CONNECTED &&
                         runtimeState.activeServerId == server.id
@@ -372,6 +427,9 @@ fun ServersScreen(
                 onAddManual(name, host, port, cipher, pass, prefix, editId) {
                     showAddDialog = false
                 }
+            },
+            onSaveWireGuardConf = { conf, name ->
+                onAddWireGuardConf(conf, name) { showAddDialog = false }
             }
         )
     }
@@ -877,7 +935,8 @@ private fun AddOrEditServerDialog(
     editingServer: ServerEntity?,
     onDismiss: () -> Unit,
     onSaveKey: (String, String) -> Unit,
-    onSaveManual: (String, String, Int, String, String, String, Long?) -> Unit
+    onSaveManual: (String, String, Int, String, String, String, Long?) -> Unit,
+    onSaveWireGuardConf: (String, String) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(if (editingServer != null) 1 else 0) }
     var keyInput by remember { mutableStateOf(editingServer?.accessKey.orEmpty()) }
@@ -893,14 +952,29 @@ private fun AddOrEditServerDialog(
     var prefixInput by remember { mutableStateOf(editingServer?.prefix.orEmpty()) }
     var cipherDropdownExpanded by remember { mutableStateOf(false) }
 
+    var wgConfInput by remember { mutableStateOf("") }
+    var wgNameInput by remember { mutableStateOf("") }
+
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val confFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()?.let { content ->
+                wgConfInput = content
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Slate900,
         title = {
             Text(
-                if (editingServer != null) "Edit Outline Server" else "Add Outline Server",
+                if (editingServer != null) "Edit Server" else "Add VPN Server",
                 fontWeight = FontWeight.Bold
             )
         },
@@ -910,128 +984,180 @@ private fun AddOrEditServerDialog(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("Access Key") }
+                        text = { Text("Outline", maxLines = 1) }
                     )
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("Manual") }
+                        text = { Text("Manual", maxLines = 1) }
+                    )
+                    Tab(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        text = { Text("WG .conf", maxLines = 1) }
                     )
                 }
 
-                if (selectedTab == 0) {
-                    OutlinedTextField(
-                        value = keyInput,
-                        onValueChange = { keyInput = it },
-                        label = { Text("ss:// or ssconf:// key") },
-                        placeholder = { Text("ss://Y2hhY2hhMjA...@1.2.3.4:8388/?outline=1#SG") },
-                        minLines = 3,
-                        maxLines = 4,
-                        trailingIcon = {
-                            IconButton(onClick = {
-                                clipboard.getText()?.text?.let { keyInput = it }
-                            }) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = keyNameInput,
-                        onValueChange = { keyNameInput = it },
-                        label = { Text("Custom Name (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Server Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (selectedTab) {
+                    0 -> {
                         OutlinedTextField(
-                            value = hostInput,
-                            onValueChange = { hostInput = it },
-                            label = { Text("IP / Host") },
-                            singleLine = true,
-                            modifier = Modifier.weight(2f)
+                            value = keyInput,
+                            onValueChange = { keyInput = it },
+                            label = { Text("ss:// or ssconf:// key") },
+                            placeholder = { Text("ss://Y2hhY2hhMjA...@1.2.3.4:8388/?outline=1#SG") },
+                            minLines = 3,
+                            maxLines = 4,
+                            trailingIcon = {
+                                IconButton(onClick = {
+                                    clipboard.getText()?.text?.let { keyInput = it }
+                                }) {
+                                    Icon(Icons.Default.ContentPaste, contentDescription = "Paste")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
-                            value = portInput,
-                            onValueChange = { portInput = it.filter(Char::isDigit) },
-                            label = { Text("Port") },
+                            value = keyNameInput,
+                            onValueChange = { keyNameInput = it },
+                            label = { Text("Custom Name (optional)") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    ExposedDropdownMenuBox(
-                        expanded = cipherDropdownExpanded,
-                        onExpandedChange = { cipherDropdownExpanded = !cipherDropdownExpanded }
-                    ) {
+
+                    1 -> {
                         OutlinedTextField(
-                            value = cipherInput,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Cipher Method") },
-                            trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = cipherDropdownExpanded)
-                            },
-                            modifier = Modifier
-                                .menuAnchor()
-                                .fillMaxWidth()
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            label = { Text("Server Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        ExposedDropdownMenu(
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = hostInput,
+                                onValueChange = { hostInput = it },
+                                label = { Text("IP / Host") },
+                                singleLine = true,
+                                modifier = Modifier.weight(2f)
+                            )
+                            OutlinedTextField(
+                                value = portInput,
+                                onValueChange = { portInput = it.filter(Char::isDigit) },
+                                label = { Text("Port") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        ExposedDropdownMenuBox(
                             expanded = cipherDropdownExpanded,
-                            onDismissRequest = { cipherDropdownExpanded = false }
+                            onExpandedChange = { cipherDropdownExpanded = !cipherDropdownExpanded }
                         ) {
-                            OutlineKeyParser.supportedCiphers.forEach { method ->
-                                DropdownMenuItem(
-                                    text = { Text(method) },
-                                    onClick = {
-                                        cipherInput = method
-                                        cipherDropdownExpanded = false
-                                    }
-                                )
+                            OutlinedTextField(
+                                value = cipherInput,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Cipher Method") },
+                                trailingIcon = {
+                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = cipherDropdownExpanded)
+                                },
+                                modifier = Modifier
+                                    .menuAnchor()
+                                    .fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = cipherDropdownExpanded,
+                                onDismissRequest = { cipherDropdownExpanded = false }
+                            ) {
+                                OutlineKeyParser.supportedCiphers.forEach { method ->
+                                    DropdownMenuItem(
+                                        text = { Text(method) },
+                                        onClick = {
+                                            cipherInput = method
+                                            cipherDropdownExpanded = false
+                                        }
+                                    )
+                                }
                             }
                         }
+                        OutlinedTextField(
+                            value = passwordInput,
+                            onValueChange = { passwordInput = it },
+                            label = { Text("Password / Secret") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = prefixInput,
+                            onValueChange = { prefixInput = it },
+                            label = { Text("Outline Prefix (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                    OutlinedTextField(
-                        value = passwordInput,
-                        onValueChange = { passwordInput = it },
-                        label = { Text("Password / Secret") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = prefixInput,
-                        onValueChange = { prefixInput = it },
-                        label = { Text("Outline Prefix (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
+                    2 -> {
+                        Text(
+                            text = "Import WireGuard .conf from Proton VPN Free, Mullvad, IVPN, or your own server.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        OutlinedButton(
+                            onClick = { confFilePicker.launch(arrayOf("*/*")) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Pick .conf File")
+                        }
+                        OutlinedTextField(
+                            value = wgConfInput,
+                            onValueChange = { wgConfInput = it },
+                            label = { Text("Or paste WireGuard .conf") },
+                            placeholder = { Text("[Interface]\nPrivateKey = ...\n[Peer]\nPublicKey = ...\nEndpoint = ...") },
+                            minLines = 4,
+                            maxLines = 6,
+                            trailingIcon = {
+                                IconButton(onClick = {
+                                    clipboard.getText()?.text?.let { wgConfInput = it }
+                                }) {
+                                    Icon(Icons.Default.ContentPaste, contentDescription = "Paste")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = wgNameInput,
+                            onValueChange = { wgNameInput = it },
+                            label = { Text("Custom Name (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    if (selectedTab == 0) {
-                        onSaveKey(keyInput, keyNameInput)
-                    } else {
-                        val port = portInput.toIntOrNull() ?: 443
-                        if (hostInput.isNotBlank() && passwordInput.isNotBlank() && port in 1..65535) {
-                            onSaveManual(
-                                nameInput,
-                                hostInput,
-                                port,
-                                cipherInput,
-                                passwordInput,
-                                prefixInput,
-                                editingServer?.id
-                            )
+                    when (selectedTab) {
+                        0 -> onSaveKey(keyInput, keyNameInput)
+                        1 -> {
+                            val port = portInput.toIntOrNull() ?: 443
+                            if (hostInput.isNotBlank() && passwordInput.isNotBlank() && port in 1..65535) {
+                                onSaveManual(
+                                    nameInput,
+                                    hostInput,
+                                    port,
+                                    cipherInput,
+                                    passwordInput,
+                                    prefixInput,
+                                    editingServer?.id
+                                )
+                            }
+                        }
+                        2 -> if (wgConfInput.isNotBlank()) {
+                            onSaveWireGuardConf(wgConfInput, wgNameInput)
                         }
                     }
                 },

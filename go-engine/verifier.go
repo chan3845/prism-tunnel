@@ -176,6 +176,96 @@ func VerifyOutlineBatchJSON(candidatesJSON string, timeoutMs int, maxConcurrency
 	return string(out)
 }
 
+type verifiedEndpointDTO struct {
+	Endpoint  string `json:"endpoint"`
+	LatencyMs int    `json:"latencyMs"`
+}
+
+// VerifyWireGuardEndpointsJSON concurrently tests multiple WireGuard/WARP endpoints
+// (host:port separated by commas) using real end-to-end HTTP 204 probes and returns
+// ONLY the working endpoints sorted by lowest real latency.
+func VerifyWireGuardEndpointsJSON(
+	privateKey string,
+	peerPublicKey string,
+	clientIPv4 string,
+	clientIPv6 string,
+	endpointsCSV string,
+	timeoutMs int,
+) string {
+	if timeoutMs <= 0 {
+		timeoutMs = 5500
+	}
+	var endpoints []string
+	for _, raw := range splitCSV(endpointsCSV) {
+		if raw != "" {
+			endpoints = append(endpoints, raw)
+		}
+	}
+	if len(endpoints) == 0 {
+		return "[]"
+	}
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	usable := make([]verifiedEndpointDTO, 0, len(endpoints))
+
+	for _, ep := range endpoints {
+		e := ep
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ms := VerifyWireGuardServer(privateKey, peerPublicKey, e, clientIPv4, clientIPv6, 1280, timeoutMs)
+			if ms > 0 {
+				mu.Lock()
+				usable = append(usable, verifiedEndpointDTO{
+					Endpoint:  e,
+					LatencyMs: ms,
+				})
+				mu.Unlock()
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	sort.Slice(usable, func(i, j int) bool {
+		return usable[i].LatencyMs < usable[j].LatencyMs
+	})
+
+	out, err := json.Marshal(usable)
+	if err != nil {
+		return "[]"
+	}
+	return string(out)
+}
+
+func splitCSV(s string) []string {
+	var res []string
+	start := 0
+	for i := 0; i <= len(s); i++ {
+		if i == len(s) || s[i] == ',' {
+			part := trimSpace(s[start:i])
+			if part != "" {
+				res = append(res, part)
+			}
+			start = i + 1
+		}
+	}
+	return res
+}
+
+func trimSpace(s string) string {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	j := len(s)
+	for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r' || s[j-1] == '\n') {
+		j--
+	}
+	return s[i:j]
+}
+
 // FormatVerifyDebug is unused externally; keeps fmt imported cleanly if needed.
 var _ = fmt.Sprintf
 

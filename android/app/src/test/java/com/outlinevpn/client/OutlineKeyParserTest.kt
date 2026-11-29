@@ -2,6 +2,7 @@ package com.outlinevpn.client
 
 import com.outlinevpn.client.data.FreeServerRepository
 import com.outlinevpn.client.data.OutlineKeyParser
+import com.outlinevpn.client.data.WireGuardConfigParser
 import com.outlinevpn.client.data.countryCodeToFlag
 import com.outlinevpn.client.data.formatBytes
 import org.junit.Assert.assertEquals
@@ -77,6 +78,29 @@ class OutlineKeyParserTest {
         assertEquals(1, parsed.size)
         assertEquals("198.51.100.1", parsed[0].host)
         assertEquals("Good1", parsed[0].name)
+    }
+
+    @Test
+    fun parsesProtonWireGuardConf() {
+        val conf = """
+            # ProtonVPN NL-FREE#1
+            [Interface]
+            PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            Address = 10.2.0.2/32, fd00::2/128
+            DNS = 10.2.0.1
+
+            [Peer]
+            PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+            AllowedIPs = 0.0.0.0/0
+            Endpoint = 185.159.157.1:51820
+        """.trimIndent()
+
+        val parsed = WireGuardConfigParser.parse(conf).getOrThrow()
+        assertEquals("ProtonVPN NL-FREE#1", parsed.name)
+        assertEquals("185.159.157.1", parsed.host)
+        assertEquals(51820, parsed.port)
+        assertEquals("10.2.0.2", parsed.clientIpv4)
+        assertEquals("fd00::2", parsed.clientIpv6)
     }
 }
 
