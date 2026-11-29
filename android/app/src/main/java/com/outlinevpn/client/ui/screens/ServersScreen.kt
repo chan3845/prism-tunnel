@@ -21,13 +21,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,9 +43,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -70,6 +76,8 @@ import com.outlinevpn.client.data.ConnectionState
 import com.outlinevpn.client.data.OutlineKeyParser
 import com.outlinevpn.client.data.ServerEntity
 import com.outlinevpn.client.data.ServerTrafficSummary
+import com.outlinevpn.client.data.SubscriptionEntity
+import com.outlinevpn.client.data.TrustTier
 import com.outlinevpn.client.data.formatBytes
 import com.outlinevpn.client.ui.theme.Amber400
 import com.outlinevpn.client.ui.theme.Emerald400
@@ -84,21 +92,30 @@ import kotlinx.coroutines.delay
 @Composable
 fun ServersScreen(
     servers: List<ServerEntity>,
+    subscriptions: List<SubscriptionEntity>,
     trafficMap: Map<Long, ServerTrafficSummary>,
     selectedServerId: Long,
     runtimeState: VpnRuntimeState,
     adBlockEnabled: Boolean,
     isPinging: Boolean,
+    isSyncingFree: Boolean,
+    isAddingWarp: Boolean,
     onSelectServer: (Long) -> Unit,
     onConnectRequest: (Long) -> Unit,
     onDisconnect: () -> Unit,
     onAddFromKey: (String, String, () -> Unit) -> Unit,
     onAddManual: (String, String, Int, String, String, String, Long?, () -> Unit) -> Unit,
     onDeleteServer: (ServerEntity) -> Unit,
-    onRefreshLatency: () -> Unit,
+    onVerifyAndPrune: () -> Unit,
+    onAddCloudflareWarp: () -> Unit,
+    onSyncFreeServers: () -> Unit,
+    onAddSubscription: (String, String) -> Unit,
+    onToggleSubscription: (SubscriptionEntity) -> Unit,
+    onDeleteSubscription: (SubscriptionEntity) -> Unit,
     onToggleAdBlock: (Boolean) -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var showSubscriptionsDialog by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<ServerEntity?>(null) }
 
     val activeOrSelectedServer = remember(servers, selectedServerId, runtimeState.activeServerId) {
@@ -149,6 +166,109 @@ fun ServersScreen(
                 )
             }
 
+            // Free & Verified Servers Action Bar
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Slate900),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Free Verified Servers",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(
+                                onClick = { showSubscriptionsDialog = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.RssFeed,
+                                    contentDescription = "Sources",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Sources (${subscriptions.count { it.enabled }})")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onAddCloudflareWarp,
+                                enabled = !isAddingWarp,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                if (isAddingWarp) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = Emerald400,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (isAddingWarp) "Registering…" else "+ WARP Free",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onSyncFreeServers,
+                                enabled = !isSyncingFree,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                if (isSyncingFree) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.CloudDownload,
+                                        contentDescription = null,
+                                        tint = Sky400,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (isSyncingFree) "Testing 204…" else "Sync Free",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Every free server is tested end-to-end (HTTP 204) before appearing — dead nodes are automatically filtered out.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -156,12 +276,12 @@ fun ServersScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Outline Servers (${servers.size})",
+                        text = "Usable Servers (${servers.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     TextButton(
-                        onClick = onRefreshLatency,
+                        onClick = onVerifyAndPrune,
                         enabled = !isPinging && servers.isNotEmpty()
                     ) {
                         if (isPinging) {
@@ -172,12 +292,12 @@ fun ServersScreen(
                         } else {
                             Icon(
                                 Icons.Default.Refresh,
-                                contentDescription = "Test Latency",
+                                contentDescription = "Verify All",
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isPinging) "Testing…" else "Test Latency & ISP")
+                        Text(if (isPinging) "Verifying…" else "Verify & Prune")
                     }
                 }
             }
@@ -203,13 +323,13 @@ fun ServersScreen(
                             )
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "No Outline servers added yet",
+                                "No servers added yet",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "Tap 'Add Server' to paste an ss:// or ssconf:// Outline access key or enter server details manually.",
+                                "Tap '+ WARP Free' for Cloudflare WireGuard, 'Sync Free' for HTTP 204-verified public nodes, or 'Add Server' for your own Outline key.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -229,8 +349,10 @@ fun ServersScreen(
                         onSelect = { onSelectServer(server.id) },
                         onConnect = { onConnectRequest(server.id) },
                         onEdit = {
-                            editingServer = server
-                            showAddDialog = true
+                            if (!server.isWireGuard) {
+                                editingServer = server
+                                showAddDialog = true
+                            }
                         },
                         onDelete = { onDeleteServer(server) }
                     )
@@ -251,6 +373,16 @@ fun ServersScreen(
                     showAddDialog = false
                 }
             }
+        )
+    }
+
+    if (showSubscriptionsDialog) {
+        ManageSubscriptionsDialog(
+            subscriptions = subscriptions,
+            onDismiss = { showSubscriptionsDialog = false },
+            onAdd = onAddSubscription,
+            onToggle = onToggleSubscription,
+            onDelete = onDeleteSubscription
         )
     }
 }
@@ -326,7 +458,7 @@ private fun ConnectionHeroCard(
                     if (server != null) {
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "${server.countryName}${if (server.city.isNotBlank()) " · ${server.city}" else ""}",
+                            text = "${server.countryName}${if (server.city.isNotBlank()) " · ${server.city}" else ""} · ${if (server.isWireGuard) "WireGuard" else "Outline"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -379,7 +511,6 @@ private fun ConnectionHeroCard(
 
             Spacer(Modifier.height(14.dp))
 
-            // Live metrics row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -391,7 +522,7 @@ private fun ConnectionHeroCard(
                 MetricMini("Download", "↓ ${formatBytes(runtimeState.rxBytesPerSec)}/s", Emerald400)
                 MetricMini("Upload", "↑ ${formatBytes(runtimeState.txBytesPerSec)}/s", Sky400)
                 MetricMini(
-                    "Latency",
+                    "HTTP 204",
                     if (server != null && server.latencyMs > 0) "${server.latencyMs} ms" else "—",
                     latencyColor(server?.latencyMs ?: -1)
                 )
@@ -400,7 +531,6 @@ private fun ConnectionHeroCard(
 
             Spacer(Modifier.height(10.dp))
 
-            // Quick live Ad Blocker toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -472,13 +602,33 @@ private fun ServerListItemCard(
                 Text(server.countryFlag, fontSize = 26.sp)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = server.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = server.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (server.verified) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = "Verified HTTP 204",
+                                tint = Emerald400,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TrustBadge(server.trustTier)
+                        ProtocolBadge(server.isWireGuard)
+                    }
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = "${server.countryName} · ${server.displayIpPort}",
                         style = MaterialTheme.typography.bodySmall,
@@ -494,7 +644,7 @@ private fun ServerListItemCard(
                     )
                 }
 
-                // Latency pill
+                // Real HTTP 204 latency pill
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
@@ -521,7 +671,6 @@ private fun ServerListItemCard(
 
             Spacer(Modifier.height(10.dp))
 
-            // Per-server Daily + Total traffic usage & actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -534,7 +683,7 @@ private fun ServerListItemCard(
                         color = TextSecondary
                     )
                     Text(
-                        text = "Cipher: ${server.cipher}",
+                        text = if (server.isWireGuard) "WireGuard · ${server.wgClientIpv4}" else "Cipher: ${server.cipher}",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary.copy(alpha = 0.75f)
                     )
@@ -554,13 +703,15 @@ private fun ServerListItemCard(
                             modifier = Modifier.padding(horizontal = 8.dp)
                         )
                     }
-                    IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            Icons.Default.Edit,
-                            contentDescription = "Edit",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (!server.isWireGuard) {
+                        IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = "Edit",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                     IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                         Icon(
@@ -574,6 +725,150 @@ private fun ServerListItemCard(
             }
         }
     }
+}
+
+@Composable
+private fun TrustBadge(tier: String) {
+    val (label, color) = when (tier) {
+        TrustTier.TRUSTED_FREE -> "TRUSTED FREE" to Emerald400
+        TrustTier.COMMUNITY -> "COMMUNITY RELAY" to Amber400
+        else -> "PERSONAL" to Sky400
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.16f))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.sp
+        )
+    }
+}
+
+@Composable
+private fun ProtocolBadge(isWireGuard: Boolean) {
+    val label = if (isWireGuard) "WIREGUARD" else "OUTLINE"
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Slate800)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            fontWeight = FontWeight.Medium,
+            fontSize = 10.sp
+        )
+    }
+}
+
+@Composable
+private fun ManageSubscriptionsDialog(
+    subscriptions: List<SubscriptionEntity>,
+    onDismiss: () -> Unit,
+    onAdd: (String, String) -> Unit,
+    onToggle: (SubscriptionEntity) -> Unit,
+    onDelete: (SubscriptionEntity) -> Unit
+) {
+    var nameInput by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Slate900,
+        title = { Text("Free Server Subscriptions", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Add any raw or Base64 ss:// subscription URL. Community relays are operated by public volunteers—best for bypassing blocks, not sensitive privacy.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+
+                subscriptions.forEach { sub ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Slate800)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = sub.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (sub.lastSyncedAt > 0) {
+                                    "Usable: ${sub.usableCount}/${sub.totalFetchedCount}"
+                                } else {
+                                    sub.url
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(checked = sub.enabled, onCheckedChange = { onToggle(sub) })
+                        IconButton(onClick = { onDelete(sub) }, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "Remove",
+                                tint = Rose400,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("Source Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("Subscription URL (https://...)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        if (urlInput.isNotBlank()) {
+                            onAdd(nameInput, urlInput)
+                            nameInput = ""
+                            urlInput = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Sky400,
+                        contentColor = Color(0xFF090E1A)
+                    )
+                ) {
+                    Text("Add Subscription URL", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -753,8 +1048,8 @@ private fun AddOrEditServerDialog(
 
 private fun latencyColor(ms: Int): Color = when {
     ms <= 0 -> TextSecondary
-    ms < 100 -> Emerald400
-    ms < 250 -> Amber400
+    ms < 150 -> Emerald400
+    ms < 350 -> Amber400
     else -> Rose400
 }
 
@@ -764,4 +1059,3 @@ private fun formatDuration(totalSec: Int): String {
     val s = totalSec % 60
     return if (h > 0) String.format("%02d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
 }
-

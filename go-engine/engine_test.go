@@ -110,3 +110,22 @@ func TestTrafficTrackerSnapshot(t *testing.T) {
 	}
 }
 
+func TestWireGuardKeyDecodeAndBatchVerifierFiltersDead(t *testing.T) {
+	// 32 zero bytes in standard base64
+	zeroB64 := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	hexKey, err := wgBase64ToHex(zeroB64)
+	if err != nil {
+		t.Fatalf("wgBase64ToHex failed: %v", err)
+	}
+	if len(hexKey) != 64 {
+		t.Fatalf("expected 64 hex chars, got %d", len(hexKey))
+	}
+
+	// Dead/unreachable server must be filtered out by VerifyOutlineBatchJSON
+	cands := `[{"id":"dead1","host":"127.0.0.1","port":1,"cipher":"chacha20-ietf-poly1305","password":"test","prefix":""}]`
+	res := VerifyOutlineBatchJSON(cands, 400, 2)
+	if res != "[]" {
+		t.Fatalf("expected dead server to be filtered out, got %s", res)
+	}
+}
+

@@ -5,7 +5,8 @@ go 1.27.3
 require (
 	golang.getoutline.org/sdk v0.1.0
 	golang.org/x/net v0.63.0
-	gvisor.dev/gvisor v0.0.0-20261128135024-a0498273ca01
+	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
+	gvisor.dev/gvisor v0.0.0-20261129011809-32782732de2d
 )
 
 require (
@@ -19,6 +20,7 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	golang.org/x/tools v0.53.0 // indirect
+	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 )
 
 tool golang.org/x/mobile/cmd/gobind

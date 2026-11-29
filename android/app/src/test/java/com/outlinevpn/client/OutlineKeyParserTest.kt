@@ -1,5 +1,6 @@
 package com.outlinevpn.client
 
+import com.outlinevpn.client.data.FreeServerRepository
 import com.outlinevpn.client.data.OutlineKeyParser
 import com.outlinevpn.client.data.countryCodeToFlag
 import com.outlinevpn.client.data.formatBytes
@@ -56,6 +57,26 @@ class OutlineKeyParserTest {
         assertEquals("0 B", formatBytes(0))
         assertEquals("1.00 KB", formatBytes(1024))
         assertEquals("1.50 MB", formatBytes(1572864))
+    }
+
+    @Test
+    fun parsesBase64AndPlainSubscriptionPayloadsWithCipherFilter() {
+        val good1 = "ss://" + Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("chacha20-ietf-poly1305:pass1".toByteArray(StandardCharsets.UTF_8)) +
+            "@198.51.100.1:443#Good1"
+        val dup1 = "ss://" + Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("chacha20-ietf-poly1305:pass1".toByteArray(StandardCharsets.UTF_8)) +
+            "@198.51.100.1:443#Dup1"
+        val unsupported = "ss://" + Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("rc4-md5:legacy".toByteArray(StandardCharsets.UTF_8)) +
+            "@198.51.100.2:8388#Unsupported"
+        val raw = listOf(good1, dup1, unsupported, "vless://ignored").joinToString("\n")
+        val b64 = Base64.getEncoder().encodeToString(raw.toByteArray(StandardCharsets.UTF_8))
+
+        val parsed = FreeServerRepository.parseSubscriptionPayload(b64)
+        assertEquals(1, parsed.size)
+        assertEquals("198.51.100.1", parsed[0].host)
+        assertEquals("Good1", parsed[0].name)
     }
 }
 

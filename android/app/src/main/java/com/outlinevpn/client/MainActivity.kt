@@ -112,6 +112,7 @@ private fun OutlineVpnApp(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val servers by viewModel.servers.collectAsState()
+    val subscriptions by viewModel.subscriptions.collectAsState()
     val serverTraffic by viewModel.serverTraffic.collectAsState()
     val appTraffic by viewModel.appTraffic.collectAsState()
     val selectedServerId by viewModel.selectedServerId.collectAsState()
@@ -123,6 +124,8 @@ private fun OutlineVpnApp(
     val customDomains by viewModel.customBlockedDomains.collectAsState()
     val totalBlockedAds by viewModel.totalBlockedAds.collectAsState()
     val isPinging by viewModel.isPinging.collectAsState()
+    val isSyncingFree by viewModel.isSyncingFree.collectAsState()
+    val isAddingWarp by viewModel.isAddingWarp.collectAsState()
     val uiMessage by viewModel.uiMessage.collectAsState()
 
     val serverTrafficMap = remember(serverTraffic) { serverTraffic.associateBy { it.serverId } }
@@ -157,18 +160,26 @@ private fun OutlineVpnApp(
             when (NavTab.entries[selectedTabIndex]) {
                 NavTab.SERVERS -> ServersScreen(
                     servers = servers,
+                    subscriptions = subscriptions,
                     trafficMap = serverTrafficMap,
                     selectedServerId = selectedServerId,
                     runtimeState = runtimeState,
                     adBlockEnabled = adBlockEnabled,
                     isPinging = isPinging,
+                    isSyncingFree = isSyncingFree,
+                    isAddingWarp = isAddingWarp,
                     onSelectServer = viewModel::selectServer,
                     onConnectRequest = onRequestVpnConnect,
                     onDisconnect = viewModel::disconnect,
                     onAddFromKey = viewModel::addServerFromKey,
                     onAddManual = viewModel::addManualServer,
                     onDeleteServer = viewModel::deleteServer,
-                    onRefreshLatency = viewModel::refreshAllServersMetadataAndLatency,
+                    onVerifyAndPrune = viewModel::verifyAllAndPruneDead,
+                    onAddCloudflareWarp = viewModel::addCloudflareWarp,
+                    onSyncFreeServers = viewModel::syncAndVerifyFreeServers,
+                    onAddSubscription = viewModel::addSubscription,
+                    onToggleSubscription = viewModel::toggleSubscription,
+                    onDeleteSubscription = viewModel::deleteSubscription,
                     onToggleAdBlock = viewModel::setAdBlockEnabled
                 )
 

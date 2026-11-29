@@ -14,7 +14,19 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ServerDao {
-    @Query("SELECT * FROM servers ORDER BY createdAt ASC")
+    @Query(
+        """
+        SELECT * FROM servers
+        ORDER BY
+            CASE trustTier
+                WHEN 'PERSONAL' THEN 0
+                WHEN 'TRUSTED_FREE' THEN 1
+                ELSE 2
+            END ASC,
+            CASE WHEN latencyMs > 0 THEN latencyMs ELSE 999999 END ASC,
+            createdAt ASC
+        """
+    )
     fun observeAll(): Flow<List<ServerEntity>>
 
     @Query("SELECT * FROM servers WHERE id = :id")
@@ -32,8 +44,14 @@ interface ServerDao {
     @Delete
     suspend fun delete(server: ServerEntity)
 
-    @Query("UPDATE servers SET latencyMs = :latencyMs WHERE id = :serverId")
-    suspend fun updateLatency(serverId: Long, latencyMs: Int)
+    @Query("DELETE FROM servers WHERE sourceUrl = :sourceUrl AND trustTier = 'COMMUNITY'")
+    suspend fun deleteCommunityBySource(sourceUrl: String)
+
+    @Query("DELETE FROM servers WHERE trustTier = 'COMMUNITY' AND (verified = 0 OR latencyMs <= 0)")
+    suspend fun deleteUnusableCommunityServers(): Int
+
+    @Query("UPDATE servers SET latencyMs = :latencyMs, verified = :verified, lastVerifiedAt = :checkedAt WHERE id = :serverId")
+    suspend fun updateVerification(serverId: Long, latencyMs: Int, verified: Boolean, checkedAt: Long)
 
     @Query(
         "UPDATE servers SET resolvedIp = :ip, countryName = :country, countryCode = :code, " +
@@ -48,6 +66,30 @@ interface ServerDao {
         isp: String,
         asn: String
     )
+}
+
+@Dao
+interface SubscriptionDao {
+    @Query("SELECT * FROM subscriptions ORDER BY id ASC")
+    fun observeAll(): Flow<List<SubscriptionEntity>>
+
+    @Query("SELECT * FROM subscriptions ORDER BY id ASC")
+    suspend fun getAllOnce(): List<SubscriptionEntity>
+
+    @Query("SELECT * FROM subscriptions WHERE enabled = 1 ORDER BY id ASC")
+    suspend fun getEnabledOnce(): List<SubscriptionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(sub: SubscriptionEntity): Long
+
+    @Update
+    suspend fun update(sub: SubscriptionEntity)
+
+    @Delete
+    suspend fun delete(sub: SubscriptionEntity)
+
+    @Query("UPDATE subscriptions SET lastSyncedAt = :syncedAt, usableCount = :usable, totalFetchedCount = :total WHERE id = :id")
+    suspend fun updateSyncStats(id: Long, syncedAt: Long, usable: Int, total: Int)
 }
 
 @Dao
@@ -106,14 +148,16 @@ interface TrafficDao {
 @Database(
     entities = [
         ServerEntity::class,
+        SubscriptionEntity::class,
         ServerDailyTrafficEntity::class,
         AppDailyTrafficEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class OutlineDatabase : RoomDatabase() {
     abstract fun serverDao(): ServerDao
+    abstract fun subscriptionDao(): SubscriptionDao
     abstract fun trafficDao(): TrafficDao
 
     companion object {
@@ -126,9 +170,11 @@ abstract class OutlineDatabase : RoomDatabase() {
                     context.applicationContext,
                     OutlineDatabase::class.java,
                     "outline_vpn.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
 }
-

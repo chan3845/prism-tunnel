@@ -39,21 +39,25 @@ type PlatformBridge interface {
 	FindConnectionOwnerUid(protocol int, srcIp string, srcPort int, dstIp string, dstPort int) int
 }
 
-// Tunnel manages an active Outline VPN userspace netstack session.
+// Tunnel manages an active multi-protocol VPN userspace netstack session.
 type Tunnel struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	ipStack    *stack.Stack
-	linkEP     stack.LinkEndpoint
-	router     *SplitRouter
-	adBlocker  *AdBlocker
-	tracker    *TrafficTracker
-	bridge     PlatformBridge
-	ssTCP      transport.StreamDialer
-	ssUDP      transport.PacketListener
-	directTCP  *protectedTCPDialer
-	closed     atomic.Bool
-	closeOnce  sync.Once
+	ctx       context.Context
+	cancel    context.CancelFunc
+	ipStack   *stack.Stack
+	linkEP    stack.LinkEndpoint
+	router    *SplitRouter
+	adBlocker *AdBlocker
+	tracker   *TrafficTracker
+	bridge    PlatformBridge
+
+	// Protocol-agnostic outbound transports (Outline/Shadowsocks OR WireGuard/WARP)
+	vpnTCP    transport.StreamDialer
+	ssUDP     transport.PacketListener
+	wgTrans   *wgTransport
+	directTCP *protectedTCPDialer
+
+	closed    atomic.Bool
+	closeOnce sync.Once
 }
 
 // StartTunnel creates and starts the gVisor tun2socks + Outline Shadowsocks engine.
@@ -71,13 +75,80 @@ func StartTunnel(
 	adBlockDomains string,
 	bridge PlatformBridge,
 ) (*Tunnel, error) {
-	if mtu <= 0 {
-		mtu = 1500
-	}
-
 	ssTCP, ssUDP, directTCP, err := newOutlineTransports(host, port, cipher, password, prefix, bridge)
 	if err != nil {
 		return nil, err
+	}
+	return startNetstackTunnel(
+		tunFd,
+		mtu,
+		ssTCP,
+		ssUDP,
+		nil,
+		directTCP,
+		splitMode,
+		splitUidsCSV,
+		adBlockEnabled,
+		adBlockDomains,
+		bridge,
+	)
+}
+
+// StartWireGuardTunnel creates and starts the gVisor tun2socks + WireGuard (Cloudflare WARP) engine.
+func StartWireGuardTunnel(
+	tunFd int,
+	mtu int,
+	privateKey string,
+	peerPublicKey string,
+	endpoint string,
+	clientIPv4 string,
+	clientIPv6 string,
+	splitMode int,
+	splitUidsCSV string,
+	adBlockEnabled bool,
+	adBlockDomains string,
+	bridge PlatformBridge,
+) (*Tunnel, error) {
+	wg, err := newWireGuardTransport(privateKey, peerPublicKey, endpoint, clientIPv4, clientIPv6, mtu, bridge)
+	if err != nil {
+		return nil, err
+	}
+	directTCP := newProtectedTCPDialer(bridge)
+	t, err := startNetstackTunnel(
+		tunFd,
+		mtu,
+		wg,
+		nil,
+		wg,
+		directTCP,
+		splitMode,
+		splitUidsCSV,
+		adBlockEnabled,
+		adBlockDomains,
+		bridge,
+	)
+	if err != nil {
+		wg.Close()
+		return nil, err
+	}
+	return t, nil
+}
+
+func startNetstackTunnel(
+	tunFd int,
+	mtu int,
+	vpnTCP transport.StreamDialer,
+	ssUDP transport.PacketListener,
+	wgTrans *wgTransport,
+	directTCP *protectedTCPDialer,
+	splitMode int,
+	splitUidsCSV string,
+	adBlockEnabled bool,
+	adBlockDomains string,
+	bridge PlatformBridge,
+) (*Tunnel, error) {
+	if mtu <= 0 {
+		mtu = 1500
 	}
 
 	// Duplicate fd so gVisor owns its descriptor lifecycle cleanly alongside Android ParcelFileDescriptor.
@@ -137,8 +208,9 @@ func StartTunnel(
 		adBlocker: NewAdBlocker(adBlockEnabled, adBlockDomains),
 		tracker:   NewTrafficTracker(),
 		bridge:    bridge,
-		ssTCP:     ssTCP,
+		vpnTCP:    vpnTCP,
 		ssUDP:     ssUDP,
+		wgTrans:   wgTrans,
 		directTCP: directTCP,
 	}
 
@@ -178,6 +250,9 @@ func (t *Tunnel) Stop() {
 		t.cancel()
 		if t.ipStack != nil {
 			t.ipStack.Close()
+		}
+		if t.wgTrans != nil {
+			t.wgTrans.Close()
 		}
 	})
 }
@@ -221,7 +296,7 @@ func (t *Tunnel) handleTCP(r *tcp.ForwarderRequest) {
 		if bypass {
 			remoteConn, err = t.directTCP.DialStream(dialCtx, dstAddr)
 		} else {
-			remoteConn, err = t.ssTCP.DialStream(dialCtx, dstAddr)
+			remoteConn, err = t.vpnTCP.DialStream(dialCtx, dstAddr)
 		}
 		if err != nil {
 			return
@@ -313,6 +388,10 @@ func (t *Tunnel) handleUDP(r *udp.ForwarderRequest) bool {
 			t.relayDirectUDP(clientConn, dstAddrStr, buf[:n], uid)
 			return
 		}
+		if t.wgTrans != nil {
+			t.relayWireGuardUDP(clientConn, dstAddrStr, buf[:n], uid)
+			return
+		}
 		t.relayOutlineUDP(clientConn, dstAddrStr, buf[:n], uid)
 	}()
 
@@ -330,6 +409,20 @@ func (t *Tunnel) relayDirectUDP(clientConn *gonet.UDPConn, dstAddrStr string, fi
 	}
 	defer remote.Close()
 
+	t.relayConnectedUDP(clientConn, remote, firstPkt, uid, false)
+}
+
+func (t *Tunnel) relayWireGuardUDP(clientConn *gonet.UDPConn, dstAddrStr string, firstPkt []byte, uid int32) {
+	remote, err := t.wgTrans.DialUDP(t.ctx, dstAddrStr)
+	if err != nil {
+		return
+	}
+	defer remote.Close()
+
+	t.relayConnectedUDP(clientConn, remote, firstPkt, uid, true)
+}
+
+func (t *Tunnel) relayConnectedUDP(clientConn *gonet.UDPConn, remote net.Conn, firstPkt []byte, uid int32, viaVpn bool) {
 	if _, err := remote.Write(firstPkt); err != nil {
 		return
 	}
@@ -344,7 +437,7 @@ func (t *Tunnel) relayDirectUDP(clientConn *gonet.UDPConn, dstAddrStr string, fi
 			if rerr != nil || rn <= 0 {
 				return
 			}
-			t.tracker.Add(uid, 0, int64(rn), false)
+			t.tracker.Add(uid, 0, int64(rn), viaVpn)
 			if _, werr := clientConn.Write(rbuf[:rn]); werr != nil {
 				return
 			}
@@ -358,7 +451,7 @@ func (t *Tunnel) relayDirectUDP(clientConn *gonet.UDPConn, dstAddrStr string, fi
 		if cerr != nil || cn <= 0 {
 			break
 		}
-		t.tracker.Add(uid, int64(cn), 0, false)
+		t.tracker.Add(uid, int64(cn), 0, viaVpn)
 		if _, werr := remote.Write(cbuf[:cn]); werr != nil {
 			break
 		}
@@ -415,4 +508,3 @@ func (t *Tunnel) relayOutlineUDP(clientConn *gonet.UDPConn, dstAddrStr string, f
 	_ = remotePktConn.Close()
 	<-done
 }
-

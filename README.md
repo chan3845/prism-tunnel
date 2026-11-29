@@ -1,9 +1,12 @@
 # PrismTunnel
 
-A modern, multi-protocol-ready VPN client for **Android 16 (API 36)** powered by a Go userspace `tun2socks` engine (`gvisor.dev/gvisor` + `golang.getoutline.org/sdk`). Currently supports **Outline (Shadowsocks)** with architecture designed to add additional protocols (WireGuard, VLESS, Hysteria2, etc.).
+A modern, multi-protocol VPN client for **Android 16 (API 36)** powered by a Go userspace `tun2socks` engine (`gvisor.dev/gvisor` + `golang.getoutline.org/sdk` + `golang.zx2c4.com/wireguard`). Supports **Outline (Shadowsocks)** and **WireGuard (Cloudflare WARP)**.
 
 ## Features
 
+- **Cloudflare WARP (Free & Trusted WireGuard):** One-tap free Curve25519 keypair registration with Cloudflare WARP, automatically verified end-to-end with HTTP 204.
+- **Verified Free Server Subscriptions (Only Usable Nodes):** Syncs configurable raw or Base64 `ss://` subscription URLs and runs concurrent **real end-to-end HTTP 204 probes** (`connectivitycheck.gstatic.com/generate_204`) *through* each server in Go — dead or "connected-but-no-internet" nodes are automatically filtered out.
+- **Trust Tier Transparency:** Every server displays a clear badge (`PERSONAL`, `TRUSTED FREE`, or `COMMUNITY RELAY`), protocol pill (`OUTLINE` / `WIREGUARD`), and `Verified 204 ✓` indicator.
 - **Live Split Tunneling (Zero-Reconnect):** Dynamically routes TCP/UDP flows per Android app UID (`All Apps`, `Bypass Selected`, `Only Selected`) inside the Go engine using `ConnectivityManager.getConnectionOwnerUid` + `VpnService.protect`, so toggling apps applies immediately without tearing down the VPN.
 - **Per-Server Traffic Usage (Daily + Total):** Real-time TX/RX tracking persisted per server and per day in Room DB.
 - **Per-App Traffic Usage:** Real-time per-app TX/RX accounting across active sessions.
@@ -29,3 +32,4 @@ incus exec android-sandbox -- bash /root/setup-android-sandbox.sh
 incus file push -r . android-sandbox/workspace/vpn-client/
 incus exec android-sandbox -- bash /workspace/vpn-client/scripts/build-in-sandbox.sh /workspace/vpn-client
 ```
+

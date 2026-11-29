@@ -5,23 +5,46 @@ import androidx.room.PrimaryKey
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
+object ProtocolType {
+    const val OUTLINE = "OUTLINE"
+    const val WIREGUARD = "WIREGUARD"
+}
+
+object TrustTier {
+    const val PERSONAL = "PERSONAL"
+    const val TRUSTED_FREE = "TRUSTED_FREE"
+    const val COMMUNITY = "COMMUNITY"
+}
+
 @Entity(tableName = "servers")
 data class ServerEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    val accessKey: String,
+    val protocol: String = ProtocolType.OUTLINE,
+    val trustTier: String = TrustTier.PERSONAL,
+    val sourceUrl: String = "",
+    val accessKey: String = "",
     val host: String,
     val resolvedIp: String = "",
     val port: Int,
-    val cipher: String,
-    val password: String,
+    // Outline / Shadowsocks fields
+    val cipher: String = "",
+    val password: String = "",
     val prefix: String = "",
+    // WireGuard / Cloudflare WARP fields
+    val wgPrivateKey: String = "",
+    val wgPeerPublicKey: String = "",
+    val wgClientIpv4: String = "",
+    val wgClientIpv6: String = "",
+    // GeoIP & real HTTP 204 verification metadata
     val countryName: String = "Unknown",
     val countryCode: String = "",
     val city: String = "",
     val isp: String = "Unknown ISP",
     val asn: String = "",
     val latencyMs: Int = -1,
+    val verified: Boolean = false,
+    val lastVerifiedAt: Long = 0L,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val displayIpPort: String
@@ -29,7 +52,21 @@ data class ServerEntity(
 
     val countryFlag: String
         get() = countryCodeToFlag(countryCode)
+
+    val isWireGuard: Boolean
+        get() = protocol == ProtocolType.WIREGUARD
 }
+
+@Entity(tableName = "subscriptions")
+data class SubscriptionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val url: String,
+    val enabled: Boolean = true,
+    val lastSyncedAt: Long = 0L,
+    val usableCount: Int = 0,
+    val totalFetchedCount: Int = 0
+)
 
 @Entity(
     tableName = "server_daily_traffic",
@@ -80,7 +117,7 @@ data class AppTrafficSummary(
 }
 
 enum class SplitTunnelMode(val code: Int, val label: String, val description: String) {
-    ALL_APPS(0, "All Apps", "Route all apps through Outline VPN"),
+    ALL_APPS(0, "All Apps", "Route all apps through PrismTunnel"),
     BYPASS_SELECTED(1, "Bypass Selected", "Selected apps bypass VPN directly"),
     ONLY_SELECTED(2, "Only Selected", "Only selected apps route through VPN");
 
@@ -124,4 +161,3 @@ fun formatBytes(bytes: Long): String {
     }
     return if (idx == 0) "${value.toLong()} B" else String.format("%.2f %s", value, units[idx])
 }
-

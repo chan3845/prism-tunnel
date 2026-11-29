@@ -11,6 +11,7 @@ echo "=== [1/4] Resolving Go modules & running Go unit tests ==="
 cd "${GO_DIR}"
 go get golang.getoutline.org/sdk@latest
 go get gvisor.dev/gvisor@go
+go get golang.zx2c4.com/wireguard@latest
 go get golang.org/x/net@latest
 go get -tool golang.org/x/mobile/cmd/gobind@latest
 go mod tidy

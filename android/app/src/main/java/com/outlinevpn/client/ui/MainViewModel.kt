@@ -9,12 +9,16 @@ import com.outlinevpn.client.OutlineVpnApplication
 import com.outlinevpn.client.data.AppTrafficSummary
 import com.outlinevpn.client.data.ConnectionState
 import com.outlinevpn.client.data.DefaultAdBlockList
+import com.outlinevpn.client.data.FreeServerRepository
 import com.outlinevpn.client.data.GeoIpService
 import com.outlinevpn.client.data.InstalledAppInfo
 import com.outlinevpn.client.data.OutlineKeyParser
+import com.outlinevpn.client.data.ProtocolType
 import com.outlinevpn.client.data.ServerEntity
 import com.outlinevpn.client.data.ServerTrafficSummary
 import com.outlinevpn.client.data.SplitTunnelMode
+import com.outlinevpn.client.data.SubscriptionEntity
+import com.outlinevpn.client.data.TrustTier
 import com.outlinevpn.client.data.todayDateKey
 import com.outlinevpn.client.vpn.OutlineVpnService
 import com.outlinevpn.client.vpn.VpnRuntimeState
@@ -36,6 +40,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = app.preferences
 
     val servers: StateFlow<List<ServerEntity>> = db.serverDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val subscriptions: StateFlow<List<SubscriptionEntity>> = db.subscriptionDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val serverTraffic: StateFlow<List<ServerTrafficSummary>> =
@@ -60,11 +67,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isPinging = MutableStateFlow(false)
     val isPinging: StateFlow<Boolean> = _isPinging.asStateFlow()
 
+    private val _isSyncingFree = MutableStateFlow(false)
+    val isSyncingFree: StateFlow<Boolean> = _isSyncingFree.asStateFlow()
+
+    private val _isAddingWarp = MutableStateFlow(false)
+    val isAddingWarp: StateFlow<Boolean> = _isAddingWarp.asStateFlow()
+
     private val _uiMessage = MutableStateFlow<String?>(null)
     val uiMessage: StateFlow<String?> = _uiMessage.asStateFlow()
 
     init {
         loadInstalledApps()
+        viewModelScope.launch(Dispatchers.IO) {
+            FreeServerRepository.ensureDefaultSubscriptions(db.subscriptionDao())
+        }
     }
 
     fun clearMessage() {
@@ -75,12 +91,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.setSelectedServerId(serverId)
     }
 
+    // --- Cloudflare WARP (Free, Trusted, WireGuard) ---
+
+    fun addCloudflareWarp() {
+        if (_isAddingWarp.value) return
+        viewModelScope.launch {
+            _isAddingWarp.value = true
+            try {
+                val result = FreeServerRepository.registerAndVerifyWarp()
+                result.onSuccess { warpServer ->
+                    val id = db.serverDao().insert(warpServer)
+                    if (prefs.selectedServerId.value <= 0) {
+                        prefs.setSelectedServerId(id)
+                    }
+                    _uiMessage.value = if (warpServer.verified) {
+                        "Cloudflare WARP added & verified (${warpServer.latencyMs} ms)"
+                    } else {
+                        "Cloudflare WARP registered (verification timed out; retry on Wi-Fi/mobile)"
+                    }
+                }.onFailure { err ->
+                    _uiMessage.value = "WARP registration failed: ${err.message}"
+                }
+            } finally {
+                _isAddingWarp.value = false
+            }
+        }
+    }
+
+    // --- Verified Free Subscriptions (Real HTTP 204 Filter) ---
+
+    fun syncAndVerifyFreeServers() {
+        if (_isSyncingFree.value) return
+        viewModelScope.launch {
+            _isSyncingFree.value = true
+            try {
+                val res = FreeServerRepository.syncAndVerifySubscriptions(db)
+                if (prefs.selectedServerId.value <= 0) {
+                    db.serverDao().getAllOnce().firstOrNull()?.let { prefs.setSelectedServerId(it.id) }
+                }
+                _uiMessage.value =
+                    "Verified ${res.verifiedUsable} usable servers out of ${res.fetchedCandidates} tested (HTTP 204)"
+            } catch (e: Exception) {
+                _uiMessage.value = "Sync failed: ${e.message}"
+            } finally {
+                _isSyncingFree.value = false
+            }
+        }
+    }
+
+    fun addSubscription(name: String, url: String) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+            _uiMessage.value = "Subscription URL must start with https:// or http://"
+            return
+        }
+        viewModelScope.launch {
+            db.subscriptionDao().insert(
+                SubscriptionEntity(
+                    name = name.trim().ifBlank { cleanUrl.substringAfter("://").substringBefore("/") },
+                    url = cleanUrl,
+                    enabled = true
+                )
+            )
+            _uiMessage.value = "Subscription added — tap Sync Free to test & import usable nodes"
+        }
+    }
+
+    fun toggleSubscription(sub: SubscriptionEntity) {
+        viewModelScope.launch {
+            db.subscriptionDao().update(sub.copy(enabled = !sub.enabled))
+        }
+    }
+
+    fun deleteSubscription(sub: SubscriptionEntity) {
+        viewModelScope.launch {
+            db.serverDao().deleteCommunityBySource(sub.url)
+            db.subscriptionDao().delete(sub)
+        }
+    }
+
+    // --- Personal Outline Servers ---
+
     fun addServerFromKey(rawKey: String, customName: String = "", onDone: () -> Unit = {}) {
         viewModelScope.launch {
             val parsed = OutlineKeyParser.parse(rawKey)
             parsed.onSuccess { key ->
                 val server = ServerEntity(
                     name = customName.ifBlank { key.name },
+                    protocol = ProtocolType.OUTLINE,
+                    trustTier = TrustTier.PERSONAL,
                     accessKey = key.rawKey,
                     host = key.host,
                     port = key.port,
@@ -93,7 +192,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     prefs.setSelectedServerId(id)
                 }
                 onDone()
-                enrichServerMetadata(server.copy(id = id))
+                enrichAndVerifyServer(server.copy(id = id))
             }.onFailure { err ->
                 _uiMessage.value = err.message ?: "Invalid Outline access key"
             }
@@ -135,12 +234,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     db.serverDao().update(updated)
                     onDone()
-                    enrichServerMetadata(updated)
+                    enrichAndVerifyServer(updated)
                     return@launch
                 }
             }
             val server = ServerEntity(
                 name = cleanName,
+                protocol = ProtocolType.OUTLINE,
+                trustTier = TrustTier.PERSONAL,
                 accessKey = accessKey,
                 host = cleanHost,
                 port = port,
@@ -153,7 +254,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 prefs.setSelectedServerId(id)
             }
             onDone()
-            enrichServerMetadata(server.copy(id = id))
+            enrichAndVerifyServer(server.copy(id = id))
         }
     }
 
@@ -172,7 +273,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshAllServersMetadataAndLatency() {
+    /**
+     * Re-verifies all servers with REAL end-to-end HTTP 204 checks and automatically
+     * prunes dead community relays so only usable servers remain in the list.
+     */
+    fun verifyAllAndPruneDead() {
         viewModelScope.launch {
             if (_isPinging.value) return@launch
             _isPinging.value = true
@@ -180,18 +285,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val list = db.serverDao().getAllOnce()
                 list.map { server ->
                     async(Dispatchers.IO) {
-                        enrichServerMetadata(server)
+                        enrichAndVerifyServer(server)
                     }
                 }.awaitAll()
+                val pruned = db.serverDao().deleteUnusableCommunityServers()
+                _uiMessage.value = if (pruned > 0) {
+                    "Verification done — removed $pruned dead community server(s)"
+                } else {
+                    "Verification done — all servers tested with HTTP 204"
+                }
             } finally {
                 _isPinging.value = false
             }
         }
     }
 
-    private suspend fun enrichServerMetadata(server: ServerEntity) {
-        val latency = GeoIpService.measureLatencyMs(server.host, server.port)
-        db.serverDao().updateLatency(server.id, latency)
+    private suspend fun enrichAndVerifyServer(server: ServerEntity) {
+        val realLatency = FreeServerRepository.verifyServerEndToEnd(server)
+        db.serverDao().updateVerification(
+            serverId = server.id,
+            latencyMs = realLatency,
+            verified = realLatency > 0,
+            checkedAt = System.currentTimeMillis()
+        )
 
         val geo = GeoIpService.lookupServer(server.host)
         if (geo != null) {
@@ -287,4 +403,3 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 }
-

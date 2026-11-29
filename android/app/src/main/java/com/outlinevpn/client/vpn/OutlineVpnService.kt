@@ -136,20 +136,37 @@ class OutlineVpnService : VpnService(), PlatformBridge {
             val adBlockEnabled = prefs.adBlockEnabled.value
             val adBlockDomains = DefaultAdBlockList.buildCombinedRaw(prefs.customBlockedDomains.value)
 
-            val startedTunnel = Outlineengine.startTunnel(
-                pfd.fd.toLong(),
-                MTU.toLong(),
-                server.host,
-                server.port.toLong(),
-                server.cipher,
-                server.password,
-                server.prefix,
-                splitMode.code.toLong(),
-                splitUidsCsv,
-                adBlockEnabled,
-                adBlockDomains,
-                this
-            )
+            val startedTunnel = if (server.isWireGuard) {
+                Outlineengine.startWireGuardTunnel(
+                    pfd.fd.toLong(),
+                    1280L,
+                    server.wgPrivateKey,
+                    server.wgPeerPublicKey,
+                    "${server.host}:${server.port}",
+                    server.wgClientIpv4,
+                    server.wgClientIpv6,
+                    splitMode.code.toLong(),
+                    splitUidsCsv,
+                    adBlockEnabled,
+                    adBlockDomains,
+                    this
+                )
+            } else {
+                Outlineengine.startTunnel(
+                    pfd.fd.toLong(),
+                    MTU.toLong(),
+                    server.host,
+                    server.port.toLong(),
+                    server.cipher,
+                    server.password,
+                    server.prefix,
+                    splitMode.code.toLong(),
+                    splitUidsCsv,
+                    adBlockEnabled,
+                    adBlockDomains,
+                    this
+                )
+            }
             tunnel = startedTunnel
 
             VpnStateHolder.update {
